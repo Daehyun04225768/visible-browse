@@ -54,4 +54,4 @@ PYTHON_MARKER.write_text(new_python, encoding="utf-8")
 
 print(f"스킬 경로: {new_dir}")
 print(f"Python 명령: {new_python}")
-print("다음: <PYTHON> scripts/visible_browse.py --doctor 로 환경을 점검하세요.")
+print(f"다음: {new_python} scripts/visible_browse.py --doctor 로 환경을 점검하세요.")
