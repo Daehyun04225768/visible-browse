@@ -1,5 +1,31 @@
 # 변경 이력
 
+## 1.3.0 (2026-11-29)
+macOS (Apple Silicon, macOS 26.7.1) 실기 검증 완료. Windows 동작은 그대로 유지(sys.platform 분기).
+
+- **문서 템플릿 OS 중립화**: SKILL.template.md·README.template.md를 원본으로 두고, `<SKILL_DIR>`·`<PYTHON>` 자리표시자를 install.py가 OS별 실제 값(`python`/`python3`, 절대 경로, 슬래시 경로)으로 치환해 SKILL.md/README.md를 생성. 생성본은 `.gitignore`로 커밋 제외.
+- **install.py 개선**: 이전 치환값(`<SKILL_DIR>`, `<PYTHON>`)도 되돌려 갱신 가능(`.skill_dir`, `.skill_python` 기록). 멱등 실행 보장. 폴더 이동 후 재실행 시 새 경로·명령으로 갱신.
+- **README 지원 환경 표 갱신**: macOS를 "Apple Silicon에서 검증됨"으로, Intel Mac·다중 모니터·권한 팝업 없이 첫 실행 흐름은 "미검증"으로 명시. Linux는 "코드 경로 추가됨, 미검증" 유지.
+- **검증된 macOS 동작 항목 (실행 출력으로 확인됨)**:
+  - Chrome 자동 탐색(`/Applications/Google Chrome.app`, `~/Applications/Google Chrome.app`, `CHROME_PATH` 환경변수) — `--doctor` 출력에서 경로 확인
+  - 전용 프로필 디렉터리 생성·재사용(`~/chrome-visible-profile`) — `--doctor`에서 프로필 경로·존재 여부 확인
+  - Chrome 디버그 포트 자동 할당(`--remote-debugging-port=0`) 및 `DevToolsActivePort` 파일 기반 연결 — `--doctor`에서 포트·ws 경로 출력
+  - 기존 Chrome 프로세스 재사용(포트·ws 경로 일치 확인 후 CDP 연결) — 두 번째 실행 시 `--doctor` 포트(51252)와 ws 경로가 동일함 확인
+  - 프로세스 그룹 종료(`killpg`/`pkill -f`)로 깨끗한 재시작 — 코드 경로 존재, 실기에서 Chrome 종료 후 재실행 시 새 포트 할당으로 간접 확인
+  - `osascript`로 Chrome 창 맨 앞으로 가져오기(자동화 권한 1회 허용 후 동작) — 검색 실행 시 창이 전면으로 옴 확인
+  - `--use-mock-keychain` 플래그로 키체인 프롬프트 억제 — 실행 중 키체인 팝업 발생하지 않음 관찰
+  - Google 검색 → 결과 스크롤 → 상위 사이트 방문 → 본문/표 수집 → 마크다운 저장 전체 플로우 — `20261129_화면검색_*.md` 생성으로 확인
+  - `visit_urls.py` 직접 URL 방문 수집 — `20261129_verify.md` 생성으로 확인
+  - `--doctor` 환경·포트·연결 상대 점검 출력 정상 — 매 실행 시 포트·ws 경로·브라우저 버전 출력
+- **확인하지 못한 항목(미검증·제한)**:
+  - Intel Mac (Apple Silicon만 테스트)
+  - macOS에서 자동화 권한 사전 허용 없이 최초 실행 시 권한 팝업 처리 흐름(수동 허용 필요)
+  - 다중 모니터 환경에서 `osascript` 창 포커스
+  - Linux 전체(코드 경로만 있음, 실기 미확인)
+  - Windows에서 macOS 변경 사항 부작용 여부(별도 PC 미테스트)
+- **알려진 이슈**: 첫 검색 실행 시 구글 캡차(비정상 트래픽 안내)가 1회 발생해 Chrome 재시작 후 재시도함(스크립트 내 재시도 로직으로 자동 복구). 이후 실행은 캡차 없음.
+- **버전 파일**: `VERSION` 1.3.0으로 갱신
+
 ## 1.2.1 (2026-11-29)
 - SKILL.md: `⚠ 대상 불일치` 사이트의 값은 표·본문·결론에 적지 않고 "해당 없음(지역 불일치)" 한 줄로만 남기는 규칙 추가. 계기: 1.2.0 테스트에서 모델이 경고를 읽고도 서울 값을 "대구 아님" 표시와 함께 날짜별 표에 적었고, 날짜 열도 하루 밀려 옮김
 
