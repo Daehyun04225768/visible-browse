@@ -17,8 +17,11 @@
 
 import argparse
 import json
+import os
 import random
 import re
+import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -38,16 +41,6 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
-CDP_PORT = 9222
-PROFILE_DIR = Path.home() / "chrome-visible-profile"  # 전용 프로필 (기존 프로필과 분리)
-OUT_DIR = Path.cwd()  # 기본: 명령을 실행한 폴더(작업 폴더)에 저장
-
-CHROME_CANDIDATES = [
-    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-    str(Path.home() / r"AppData\Local\Google\Chrome\Application\chrome.exe"),
-]
-
 CURSOR_JS = """
 (() => {
   if (window.__fakeCursor) return;
@@ -66,19 +59,98 @@ CURSOR_JS = """
 """
 
 
-def port_open(port: int) -> bool:
-    with socket.socket() as s:
-        s.settimeout(0.5)
-        return s.connect_ex(("127.0.0.1", port)) == 0
+PROFILE_DIR = Path.home() / "chrome-visible-profile"  # 전용 프로필 (기존 프로필과 분리)
+OUT_DIR = Path.cwd()  # 기본: 명령을 실행한 폴더(작업 폴더)에 저장
+ACTIVE_FILE = PROFILE_DIR / "DevToolsActivePort"  # Chrome이 직접 쓰는 파일: 1행 포트, 2행 /devtools/browser/<id>
+PID_FILE = PROFILE_DIR / "visible_browse.pid"  # macOS·Linux: 우리가 띄운 Chrome의 프로세스 그룹 기록
+WIN_FLAGS = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+
+# 고정 포트는 사용자가 --port 또는 환경변수로 지정했을 때만 쓴다. 기본(0)은 Chrome이 빈 포트를 고른다.
+REQUESTED_PORT = int(os.environ.get("VISIBLE_BROWSE_CDP_PORT") or 0)
 
 
-def cdp_ready() -> bool:
-    """디버그 포트가 열려 있고 DevTools가 실제로 응답하는지."""
+def set_requested_port(port: int) -> None:
+    global REQUESTED_PORT
+    REQUESTED_PORT = port
+
+
+def find_chrome():
+    """Chrome 실행 파일 찾기: CHROME_PATH -> OS별 표준 위치 -> PATH."""
+    env = os.environ.get("CHROME_PATH")
+    if env and Path(env).exists():
+        return env
+    cands = []
+    if sys.platform == "win32":
+        for var in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+            root = os.environ.get(var)
+            if root:
+                cands.append(str(Path(root) / "Google" / "Chrome" / "Application" / "chrome.exe"))
+    elif sys.platform == "darwin":
+        rel = Path("Google Chrome.app") / "Contents" / "MacOS" / "Google Chrome"
+        cands += [str(Path("/Applications") / rel), str(Path.home() / "Applications" / rel)]
+    for c in cands:
+        if Path(c).exists():
+            return c
+    if sys.platform != "win32":
+        for name in ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser"):
+            found = shutil.which(name)
+            if found:
+                return found
+    return None
+
+
+def read_active():
+    """프로필의 DevToolsActivePort에서 (포트, ws 경로)를 읽는다. 없으면 None."""
     try:
-        urllib.request.urlopen(f"http://127.0.0.1:{CDP_PORT}/json/version", timeout=2).read()
-        return True
+        lines = ACTIVE_FILE.read_text(encoding="utf-8").splitlines()
+        return int(lines[0].strip()), lines[1].strip()
     except Exception:
-        return False
+        return None
+
+
+def ws_if_mine():
+    """DevToolsActivePort가 가리키는 포트의 응답이 '내 전용 프로필 Chrome'의 것일 때만 ws 주소를 돌려준다.
+    다른 프로그램(D5 런처 등)이 같은 포트를 쓰고 있으면 ws 경로가 달라 None이 된다."""
+    act = read_active()
+    if not act:
+        return None
+    port, path = act
+    try:
+        raw = urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=2).read()
+        ws = json.loads(raw).get("webSocketDebuggerUrl", "")
+    except Exception:
+        return None
+    if urlparse(ws).path != path:
+        return None
+    return f"ws://127.0.0.1:{port}{path}"
+
+
+def port_open(port: int) -> bool:
+    for host in ("127.0.0.1", "::1"):
+        fam = socket.AF_INET6 if ":" in host else socket.AF_INET
+        try:
+            with socket.socket(fam) as s:
+                s.settimeout(0.5)
+                if s.connect_ex((host, port)) == 0:
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def port_holder(port: int) -> str:
+    """해당 포트를 쓰는 프로세스 이름과 PID(알 수 없으면 빈 문자열)."""
+    try:
+        if sys.platform == "win32":
+            ps = (f"Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue | "
+                  "ForEach-Object { $p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue; "
+                  "'{0} (PID {1})' -f $p.ProcessName, $_.OwningProcess } | Select-Object -Unique")
+            r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=15)
+        else:
+            r = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True, timeout=10)
+        return ", ".join(x.strip() for x in r.stdout.strip().splitlines() if x.strip())
+    except Exception:
+        return ""
 
 
 def clean_profile_state() -> None:
@@ -97,34 +169,54 @@ def clean_profile_state() -> None:
 
 def kill_debug_chrome() -> None:
     """우리 전용 프로필(chrome-visible-profile)로 뜬 Chrome만 종료한다. 사용자의 일반 Chrome은 건드리지 않는다."""
-    if sys.platform != "win32":
-        return
-    ps = (
-        "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
-        f"Where-Object {{ $_.CommandLine -like '*{PROFILE_DIR.name}*' }} | "
-        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
-    )
-    try:
-        subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=30)
-    except Exception:
-        pass
-    for _ in range(20):
-        if not port_open(CDP_PORT):
-            break
-        time.sleep(0.5)
+    old = read_active()
+    if sys.platform == "win32":
+        ps = (
+            "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+            f"Where-Object {{ $_.CommandLine -like '*{PROFILE_DIR.name}*' }} | "
+            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+        )
+        try:
+            subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=30)
+        except Exception:
+            pass
+    else:
+        try:  # 우리가 띄운 프로세스 그룹 종료
+            os.killpg(int(PID_FILE.read_text().strip()), signal.SIGKILL)
+        except Exception:
+            pass
+        try:  # 기록이 없거나 남은 프로세스: 전용 프로필 경로가 명령줄에 있는 것만
+            subprocess.run(["pkill", "-9", "-f", f"user-data-dir={PROFILE_DIR}"], capture_output=True, timeout=10)
+        except Exception:
+            pass
+    if old:
+        for _ in range(20):
+            if not port_open(old[0]):
+                break
+            time.sleep(0.5)
+    for f in (ACTIVE_FILE, PID_FILE):
+        try:
+            f.unlink()
+        except OSError:
+            pass
     time.sleep(1.0)
 
 
-def launch_chrome() -> None:
-    """전용 프로필로 Chrome을 새로 실행. 복원 창 억제 + 부모 프로세스가 끝나도 살아남도록 분리 실행."""
-    chrome = next((p for p in CHROME_CANDIDATES if Path(p).exists()), None)
+def launch_chrome() -> str:
+    """전용 프로필로 Chrome을 새로 실행하고 ws 주소를 돌려준다.
+    포트는 Chrome이 고르며(0), 실행 전에 남은 DevToolsActivePort는 지운다."""
+    chrome = find_chrome()
     if not chrome:
-        sys.exit("chrome.exe를 찾지 못했습니다. CHROME_CANDIDATES에 경로를 추가하세요.")
+        sys.exit("Chrome을 찾지 못했습니다. Chrome을 설치하거나 환경변수 CHROME_PATH에 실행 파일 경로를 지정하세요.")
     PROFILE_DIR.mkdir(exist_ok=True)
     clean_profile_state()
+    try:
+        ACTIVE_FILE.unlink()
+    except OSError:
+        pass
     cmd = [
         chrome,
-        f"--remote-debugging-port={CDP_PORT}",
+        f"--remote-debugging-port={REQUESTED_PORT}",
         f"--user-data-dir={PROFILE_DIR}",
         "--no-first-run",
         "--no-default-browser-check",
@@ -134,47 +226,62 @@ def launch_chrome() -> None:
         "--disable-infobars",
         "--window-size=1280,900",
         "--window-position=60,40",
-        "about:blank",
     ]
+    if sys.platform == "darwin":
+        cmd.append("--use-mock-keychain")
+    elif sys.platform.startswith("linux"):
+        cmd.append("--password-store=basic")
+        if (hasattr(os, "geteuid") and os.geteuid() == 0) or Path("/.dockerenv").exists():
+            cmd.append("--no-sandbox")
+    cmd.append("about:blank")
     quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
     if sys.platform == "win32":
-        detached = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
         try:  # 부모의 작업 그룹(Job)이 종료될 때 같이 죽지 않도록 분리 시도
-            subprocess.Popen(cmd, creationflags=detached | 0x01000000, **quiet)  # CREATE_BREAKAWAY_FROM_JOB
+            subprocess.Popen(cmd, creationflags=WIN_FLAGS | 0x01000000, **quiet)  # CREATE_BREAKAWAY_FROM_JOB
         except OSError:
-            subprocess.Popen(cmd, creationflags=detached, **quiet)
+            subprocess.Popen(cmd, creationflags=WIN_FLAGS, **quiet)
     else:
-        subprocess.Popen(cmd, start_new_session=True, **quiet)
-    for _ in range(60):
-        if cdp_ready():
-            return
+        proc = subprocess.Popen(cmd, start_new_session=True, **quiet)
+        try:
+            PID_FILE.write_text(str(proc.pid))
+        except OSError:
+            pass
+    for _ in range(60):  # 최대 30초
+        ws = ws_if_mine()
+        if ws:
+            return ws
         time.sleep(0.5)
-    sys.exit("Chrome 디버그 포트(9222)가 응답하지 않습니다.")
+    msg = "Chrome 디버그 연결이 준비되지 않았습니다(30초)."
+    if REQUESTED_PORT:
+        who = port_holder(REQUESTED_PORT)
+        msg += f" 지정한 포트 {REQUESTED_PORT}를 쓰는 프로세스: {who or '확인 불가'}."
+    sys.exit(msg + " `--doctor`로 상태를 확인하세요.")
 
 
-def ensure_chrome() -> None:
-    """응답하는 디버그 Chrome이 없으면 실행. 포트는 열렸는데 응답이 없는(먹통) 경우 정리 후 재실행."""
-    if cdp_ready():
-        return
-    if port_open(CDP_PORT):
-        kill_debug_chrome()
-    launch_chrome()
+def ensure_chrome() -> str:
+    """내 전용 프로필 Chrome이 살아 있으면 재사용하고, 아니면 정리 후 새로 실행. ws 주소를 돌려준다."""
+    ws = ws_if_mine()
+    if ws and (not REQUESTED_PORT or read_active()[0] == REQUESTED_PORT):
+        return ws
+    kill_debug_chrome()  # 우리 전용 프로필 Chrome만 정리된다
+    if REQUESTED_PORT and port_open(REQUESTED_PORT):
+        who = port_holder(REQUESTED_PORT)
+        sys.exit(f"포트 {REQUESTED_PORT}는 다른 프로그램이 사용 중입니다: {who or '확인 불가'}. "
+                 "다른 앱에는 연결하지 않습니다. 해당 프로그램을 종료하거나 --port를 바꾸세요.")
+    return launch_chrome()
 
 
-def hard_restart_chrome() -> None:
+def hard_restart_chrome() -> str:
     kill_debug_chrome()
-    launch_chrome()
+    return launch_chrome()
 
 
 def open_session(p):
     """Chrome에 연결해 새 탭으로 동작을 점검한다. 먹통/오류면 Chrome을 다시 시작해 한 번 복구한다."""
     for attempt in (1, 2):
-        if attempt == 1:
-            ensure_chrome()
-        else:
-            hard_restart_chrome()
+        ws = ensure_chrome() if attempt == 1 else hard_restart_chrome()
         try:
-            browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{CDP_PORT}", timeout=15000)
+            browser = p.chromium.connect_over_cdp(ws, timeout=15000)
             ctx = browser.contexts[0] if browser.contexts else browser.new_context()
             ctx.add_init_script(CURSOR_JS)
             page = ctx.new_page()
@@ -195,10 +302,62 @@ def open_session(p):
     sys.exit("Chrome을 정상 상태로 만들지 못했습니다.")
 
 
+def doctor() -> None:
+    """환경 점검: 연결 상대가 내 Chrome인지까지 확인한다."""
+    import platform
+    print(f"OS: {platform.platform()}")
+    print(f"Python: {sys.version.split()[0]}")
+    try:
+        from importlib.metadata import version
+        print(f"playwright: {version('playwright')}")
+    except Exception:
+        print("playwright: 설치 확인 불가")
+    chrome = find_chrome()
+    print(f"Chrome 경로: {chrome or '찾지 못함 (CHROME_PATH 지정 필요)'}")
+    print(f"프로필 경로: {PROFILE_DIR} ({'있음' if PROFILE_DIR.exists() else '없음'})")
+    act = read_active()
+    print(f"DevToolsActivePort: {act if act else '없음 (Chrome 미실행 또는 정리됨)'}")
+    print(f"요청 포트: {REQUESTED_PORT or '자동(0)'}")
+    ports = {9222}
+    if act:
+        ports.add(act[0])
+    if REQUESTED_PORT:
+        ports.add(REQUESTED_PORT)
+    for pt in sorted(ports):
+        if port_open(pt):
+            print(f"포트 {pt}: 사용 중 - {port_holder(pt) or '프로세스 확인 불가'}")
+        else:
+            print(f"포트 {pt}: 비어 있음")
+    ws = ws_if_mine()
+    print(f"내 Chrome 연결 가능: {('예 ' + ws) if ws else '아니오(실행 중이 아니거나 포트를 다른 프로그램이 점유)'}")
+    if chrome:
+        try:
+            with sync_playwright() as p:
+                browser, ctx, page = open_session(p)
+                print(f"연결 테스트: 성공 (Browser {browser.version})")
+                print(f"  실제 연결: {read_active()}")
+        except SystemExit as e:
+            print(f"연결 테스트: 실패 - {e}")
+        except Exception as e:
+            print(f"연결 테스트: 실패 - {type(e).__name__}")
+
+
+def _activate_other_os() -> None:
+    """macOS·Linux: Chrome 창을 앞으로(실패해도 무시)."""
+    try:
+        if sys.platform == "darwin":
+            subprocess.run(["osascript", "-e", 'tell application "Google Chrome" to activate'], capture_output=True, timeout=5)
+        elif shutil.which("wmctrl"):
+            subprocess.run(["wmctrl", "-xa", "chrome"], capture_output=True, timeout=5)
+    except Exception:
+        pass
+
+
 def focus_window(page) -> None:
-    """Chrome 창을 화면 맨 앞으로 가져온다(Windows). 다른 앱 뒤에 가려져 안 보이는 문제 방지.
+    """Chrome 창을 화면 맨 앞으로 가져온다(Windows는 ctypes, macOS·Linux는 osascript/wmctrl). 다른 앱 뒤에 가려져 안 보이는 문제 방지.
     탭 제목에 임시 표식을 넣어 우리 Chrome 창을 찾고, 최소화 해제 + 최상위 전환 + 포커스를 시도한다."""
     if sys.platform != "win32":
+        _activate_other_os()
         return
     try:
         import ctypes
@@ -672,11 +831,11 @@ def run(query: str, scrolls: int, limit: int, visit: int, page_scrolls: int, log
         page.keyboard.press("Enter")
         # 검색 후 추가 이동이 있을 수 있으므로 '결과가 실제로 뜰 때까지' 기다린다.
         try:
-            page.wait_for_selector("a:has(h3)", timeout=20000)
+            page.wait_for_selector("a:has(h3), #search a:has(h3), #rso a[href]", state="attached", timeout=40000)
         except PlaywrightTimeout:
             if page_blocked(page):
                 sys.exit("Google이 확인(캡차/비정상 트래픽)을 요구합니다. 창에서 직접 처리한 뒤 다시 실행하세요.")
-            sys.exit("검색 결과를 찾지 못했습니다(선택자 불일치 또는 로딩 실패). 창 상태를 확인하세요.")
+            sys.exit(f"검색 결과를 찾지 못했습니다(선택자 불일치 또는 로딩 실패). 현재 URL: {page.url} / 제목: {page.title()}")
         inject_cursor(page)
         time.sleep(1.0)
 
@@ -753,7 +912,7 @@ def run(query: str, scrolls: int, limit: int, visit: int, page_scrolls: int, log
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="눈에 보이는 브라우저 검색 수집기")
-    ap.add_argument("query", help="검색어")
+    ap.add_argument("query", nargs="?", default="", help="검색어")
     ap.add_argument("--scrolls", type=int, default=4, help="결과 페이지 스크롤 횟수")
     ap.add_argument("--limit", type=int, default=10, help="저장할 결과 개수")
     ap.add_argument("--visit", type=int, default=3, help="직접 방문해 본문을 수집할 사이트 수 (0이면 목록만)")
@@ -761,7 +920,17 @@ def main() -> None:
     ap.add_argument("--output", default="", help="결과 .md 저장 폴더 (기본: 현재 작업 폴더)")
     ap.add_argument("--login-wait", type=int, default=300,
                     help="로그인이 필요한 사이트에서 사용자를 기다리는 최대 초 (0이면 기다리지 않고 건너뜀)")
+    ap.add_argument("--port", type=int, default=0,
+                    help="디버그 포트 고정(기본: 자동). 환경변수 VISIBLE_BROWSE_CDP_PORT도 가능")
+    ap.add_argument("--doctor", action="store_true", help="환경 점검(Chrome 경로, 포트, 연결 상대 확인) 후 종료")
     args = ap.parse_args()
+    if args.port:
+        set_requested_port(args.port)
+    if args.doctor:
+        doctor()
+        return
+    if not args.query:
+        ap.error("검색어가 필요합니다 (환경 점검은 --doctor)")
     global OUT_DIR
     if args.output:
         OUT_DIR = Path(args.output).resolve()

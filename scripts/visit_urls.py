@@ -24,7 +24,10 @@ def main() -> None:
     ap.add_argument("--page-scrolls", type=int, default=3)
     ap.add_argument("--output", default="", help="결과 .md 저장 폴더 (기본: 현재 작업 폴더)")
     ap.add_argument("--login-wait", type=int, default=300, help="로그인 필요 시 사용자를 기다리는 최대 초 (0이면 건너뜀)")
+    ap.add_argument("--port", type=int, default=0, help="디버그 포트 고정(기본: 자동)")
     args = ap.parse_args()
+    if args.port:
+        vb.set_requested_port(args.port)
     if args.output:
         vb.OUT_DIR = Path(args.output).resolve()
         vb.OUT_DIR.mkdir(parents=True, exist_ok=True)

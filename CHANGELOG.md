@@ -1,5 +1,19 @@
 # 변경 이력
 
+## 1.1.0 (2026-11-29)
+다른 Windows PC 테스트에서 발견된 문제 수정과 macOS·Linux 코드 경로 추가.
+
+- **포트 충돌 수정(핵심)**: 9222 고정을 없애고 `--remote-debugging-port=0`으로 띄운 뒤 `DevToolsActivePort`(1행 포트, 2행 ws 경로)로 연결. 재사용할 때도 `/json/version`의 `webSocketDebuggerUrl` 경로가 파일과 같을 때만 내 Chrome으로 인정. 사례: D5 Launcher(내장 Chrome)가 `127.0.0.1:9222`를 먼저 점유해 우리 Chrome은 `[::1]:9222`에만 열렸고, 스크립트가 D5에 연결해 화면의 Chrome이 `about:blank`에서 멈춤
+- `--port N` / `VISIBLE_BROWSE_CDP_PORT`: 고정 포트 지원. 다른 프로세스가 쓰면 이름·PID를 알리고 종료
+- `--doctor`: 환경·포트 점유·연결 상대 점검
+- `install.py`: `SKILL.md`·`README.md`의 `<SKILL_DIR>`를 실제 경로로 자동 치환
+- `SKILL.md` 맨 앞에 YAML frontmatter 추가
+- Chrome 찾기: `CHROME_PATH` → Windows 환경변수(PROGRAMFILES 등) → macOS `.app` → Linux `which`
+- macOS·Linux(미검증): 프로세스 그룹 기록·종료, `osascript`/`wmctrl` 창 올리기, `--use-mock-keychain`, `--password-store=basic`, root·컨테이너 `--no-sandbox`
+- 구글 결과 대기 40초 + 대체 선택자, 실패 시 현재 URL·제목 출력
+- README: 문제 해결 절 추가, 지원 환경 갱신
+- 확인하지 못한 항목: 개발 PC 밖의 macOS·Linux 실행, 원래 문제가 났던 PC에서의 재현 확인
+
 ## 1.0.0 (2026-11-28)
 최초 버전. Windows 11 + Chrome 기준.
 

@@ -6,14 +6,14 @@
 - 에이전트용 실행 규칙은 `SKILL.md`에 있습니다.
 
 ## 버전과 지원 환경
-- **버전: 1.0.0 (최초 버전, 2026-11-28)**. 이 버전은 여기서 마무리하며, 이후 문제가 생기면 버전을 올려 수정합니다.
+- **버전: 1.1.0 (2026-11-29)**. 1.0.0(2026-11-28)은 최초 버전이며, 문제가 생기면 버전을 올려 수정합니다. 변경 내용은 `CHANGELOG.md`를 보세요.
 - **개발·검증 기준**: Aerogravity의 **Nemotron 3 Ultra Free**(API 전용 모드) 에이전트가 `SKILL.md`를 읽고 실행하는 구성입니다. 규칙 문구와 실행 방식(한 줄 명령 실행, 다중 행 `python -c` 금지 등)은 이 에이전트의 특성에 맞춰 조정했습니다. 다른 에이전트나 모델에서는 같은 결과를 보장하지 않습니다.
 - **운영체제**
 
   | OS | 상태 |
   |---|---|
-  | **Windows 11** | 지원·검증됨(이 PC에서 개발과 측정) |
-  | macOS, Linux | **미지원(미검증)**. Chrome 경로 후보가 Windows 경로뿐이라 "chrome.exe를 찾지 못했습니다"로 종료됩니다. 창을 맨 앞으로 올리는 기능과 먹통 Chrome 강제 종료 복구도 Windows에서만 동작합니다. 브라우저 실행 부분에 비Windows 분기가 있으나 시험하지 않았습니다 |
+  | **Windows 11** | 지원·검증됨(개발 PC와 다른 Windows PC에서 확인) |
+  | macOS, Linux | **코드 경로 추가됨, 미검증**. Chrome 경로 탐색, 전용 프로필 Chrome 종료, 창 올리기(`osascript`/`wmctrl`), 실행 옵션(`--use-mock-keychain`, `--password-store=basic`, root·컨테이너의 `--no-sandbox`)을 넣었지만 실제 기기에서 시험하지 않았습니다. 문제가 있으면 `--doctor` 출력과 함께 알려 주세요 |
 
 - 문서의 `<SKILL_DIR>`는 이 스킬을 설치한 폴더입니다(아래 설치 참고).
 
@@ -21,7 +21,10 @@
 1. Python 3.10 이상과 Chrome을 설치합니다.
 2. 이 저장소의 `requirements.txt`로 패키지를 설치합니다: `pip install -r requirements.txt` (Chrome은 시스템에 설치된 것을 쓰므로 `playwright install`은 필요 없습니다).
 3. 이 폴더를 에이전트의 스킬 폴더에 복사합니다. Aerogravity의 경우 `%USERPROFILE%\.aerogravity\skills\visible-browse`입니다.
-4. 복사한 폴더의 `SKILL.md`와 README에서 `<SKILL_DIR>`를 실제 설치 경로(예: 위 폴더의 전체 경로)로 바꿉니다. 에이전트는 이 경로의 명령을 그대로 실행합니다.
+4. 복사한 폴더에서 `python install.py`를 실행합니다. `SKILL.md`와 README의 `<SKILL_DIR>`가 실제 설치 경로로 바뀝니다(여러 번 실행해도 안전, 폴더를 옮기면 다시 실행). 에이전트는 이 경로의 명령을 그대로 실행하므로 이 단계를 건너뛰면 실행되지 않습니다.
+5. `python scripts/visible_browse.py --doctor`로 환경을 점검합니다.
+
+macOS·Linux에서는 `python` 대신 `python3`를 쓰고, 경로 구분자는 `/`입니다. Chrome을 못 찾으면 환경변수 `CHROME_PATH`에 실행 파일 경로를 지정하세요.
 
 ## 구성
 | 파일 | 역할 |
@@ -35,6 +38,13 @@
 python "<SKILL_DIR>\scripts\visible_browse.py" "2026년 11월 28일 서울 날씨" --visit 4
 ```
 필요 환경: Python 3.10 이상, `playwright` 패키지(`requirements.txt`), Chrome.
+
+## 문제 해결
+- **Chrome 창은 열리는데 `about:blank`에서 멈춤**: 1.0.0은 9222 포트에서 응답하는 아무 프로그램에나 연결했습니다(다른 앱이 9222를 쓰면 보이지 않는 브라우저에 붙음). 1.1.0은 포트를 Chrome이 고르게 하고, 프로필의 `DevToolsActivePort`로 연결 상대가 내 Chrome인지 확인합니다. 그래도 멈추면 `--doctor`를 실행하세요.
+- **`--doctor`**: Python·playwright 버전, Chrome 경로, 프로필 경로, `DevToolsActivePort`, 9222 등 관련 포트의 점유 프로세스, 실제 연결 테스트 결과를 출력합니다.
+- **고정 포트가 필요할 때**: `--port N` 또는 환경변수 `VISIBLE_BROWSE_CDP_PORT`. 그 포트를 다른 프로세스가 쓰면 프로세스 이름과 PID를 알려 주고 종료합니다(다른 앱에는 연결하지 않음).
+- **결과 파일 이름에 `화면검색`이 없음**: 이 스킬이 아닌 다른 스킬(예: 단순 웹 수집 스킬)이 실행된 것입니다. 요청에 "visible-browse 스킬로, 브라우저를 화면에 보이게 열어서"처럼 스킬 이름을 넣으세요. SKILL.md를 고친 뒤에는 새 대화를 여세요.
+- **"검색 결과를 찾지 못했습니다"**: 구글 결과를 최대 40초 기다린 뒤 현재 URL과 제목을 출력합니다. 캡차 화면이면 창에서 직접 처리한 뒤 다시 실행하세요.
 
 ## 한계 (사용 전에 꼭 읽어 주세요)
 
@@ -61,7 +71,7 @@ python "<SKILL_DIR>\scripts\visible_browse.py" "2026년 11월 28일 서울 날�
 
 ### 속도와 환경
 - 실제 브라우저를 사람처럼 조작하므로 1~4분 걸립니다. 빠른 단순 조회에는 맞지 않습니다.
-- Windows와 Chrome 전제로 만들었습니다. 실행 중 창을 닫거나 클릭하면 수집이 실패할 수 있습니다.
+- Windows와 Chrome 전제로 검증했습니다(macOS·Linux는 미검증). 실행 중 창을 닫거나 클릭하면 수집이 실패할 수 있습니다.
 - 에이전트 환경에 따라 터미널 승인 등 사람 개입이 필요할 수 있습니다.
 
 ### 검증 수준

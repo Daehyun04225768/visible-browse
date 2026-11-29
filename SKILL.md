@@ -1,6 +1,11 @@
+---
+name: visible-browse
+description: 사용자 화면에 Chrome을 띄워 마우스로 Google 검색하고 상위 사이트를 방문해 본문을 .md로 저장한다. "화면에 보이게", "브라우저를 열어서 검색" 요청에 사용.
+---
+
 # visible-browse
 
-> 버전 1.0.0 (최초 버전). 기준 환경: Windows + Chrome, Aerogravity Nemotron 3 Ultra Free. macOS·Linux는 미지원(README 참고).
+> 버전 1.1.0. 기준 환경: Windows + Chrome, Aerogravity Nemotron 3 Ultra Free. macOS·Linux 코드 경로 추가(미검증, README 참고). 처음 설치했다면 `python install.py`로 경로 자리표시자를 실제 경로로 바꿔야 한다. 막히면 `python scripts/visible_browse.py --doctor`.
 
 > **에이전트 실행 방법**: 아래 명령을 run_command로 **그대로 한 줄로** 바로 실행한다.
 > - 스크립트(.py)를 read_file로 읽거나 설명하는 행동 금지.
