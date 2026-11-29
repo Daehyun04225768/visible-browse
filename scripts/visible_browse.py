@@ -717,6 +717,9 @@ def visit_sites(page, human, results, count: int, page_scrolls: int,
                 skip(verdict)
                 continue
             data["search_title"] = r["title"]
+            data["location"], data["location_warn"] = location_check(data, query)
+            if data["location_warn"]:
+                print(f"     {data['location_warn']}")
             pages.append(data)
             print(f"     수집 완료: {page.url[:70]}")
         except Exception as e:  # 사이트 하나 실패해도 계속 진행
@@ -808,6 +811,46 @@ def timing_check(d: dict) -> str:
     return "시점 불명 - 시세·수치를 인용할 때만 본문에서 기준 시각을 확인(일반 정보는 무시)"
 
 
+REGION_SHORT = ("서울", "부산", "대구", "인천", "광주", "대전", "울산", "세종", "경기", "강원",
+                "충북", "충남", "전북", "전남", "경북", "경남", "제주")
+REGION_LONG = ("서울특별시", "부산광역시", "대구광역시", "인천광역시", "광주광역시", "대전광역시", "울산광역시",
+               "세종특별자치시", "경기도", "강원특별자치도", "강원도", "충청북도", "충청남도", "전북특별자치도",
+               "전라북도", "전라남도", "경상북도", "경상남도", "제주특별자치도")
+LOCATION_LINE_RE = re.compile(
+    r"^(?:" + "|".join(REGION_LONG) + r")\s+\S+[시군구](?:\s+\S+)?$")
+
+
+def region_of(text: str):
+    """문자열에서 시·도 약칭(서울, 대구 ...)을 찾는다. 없으면 None."""
+    for short in REGION_SHORT:
+        if short in text:
+            return short
+    for long, short in (("충청북도", "충북"), ("충청남도", "충남"), ("전라북도", "전북"), ("전라남도", "전남"),
+                        ("경상북도", "경북"), ("경상남도", "경남")):
+        if long in text:
+            return short
+    return None
+
+
+def location_check(d: dict, query: str):
+    """본문 앞부분에 '선택된 지역' 줄(예: 서울특별시 동작구 신대방제2동)이 있으면 돌려주고,
+    질문의 지역과 다르면 경고 문구를 함께 돌려준다. (선택 지역 or None, 경고 or None)"""
+    loc = None
+    for line in d.get("text", "").splitlines()[:60]:
+        s = line.strip()
+        if len(s) <= 40 and LOCATION_LINE_RE.match(s):
+            loc = s
+            break
+    if not loc:
+        return None, None
+    want = region_of(query)
+    have = region_of(loc)
+    if want and have and want != have:
+        return loc, (f"⚠ 대상 불일치: 본문 선택 지역은 '{loc}'인데 질문 지역은 '{want}' - "
+                     "이 사이트의 지역별 값(예보·가격 등)은 사용 금지")
+    return loc, None
+
+
 def run(query: str, scrolls: int, limit: int, visit: int, page_scrolls: int, login_wait: int = 300) -> Path:
     year = datetime.now().year
     if not YEAR_RE.search(query):
@@ -890,9 +933,14 @@ def run(query: str, scrolls: int, limit: int, visit: int, page_scrolls: int, log
                      + (f", 오래된 자료 의심 {stale}곳 ⚠ 요약에서 제외할 것" if stale else ""))
         if intraday:
             lines.append(f"- 시점: 장중·잠정 수치 의심 {intraday}곳 ⚠ 증시 지표(종가·수급)는 '마감 후 자료로 보임'인 사이트의 값을 기준으로 삼을 것. 환율·금 등 실시간 시세는 가장 최근 시각의 값을 기준값으로 쓰되 시각을 함께 적을 것. 다른 사이트와 크게 다른 값은 이전 날짜 값일 수 있으니 따로 표시할 것")
+        mism = [i for i, d in enumerate(visited, 1) if d.get("location_warn")]
+        if mism:
+            lines.append(f"- 대상: ⚠ 지역 불일치 {len(mism)}곳(사이트 번호 {', '.join(map(str, mism))}) - 해당 사이트의 지역별 값은 질문 지역의 값이 아니므로 사용 금지")
         lines += ["", "## 사이트별 수집 내용", ""]
         for i, d in enumerate(visited, 1):
             lines += [f"### {i}. {d['search_title']}", "", f"- 주소: {d['final_url']}", f"- 페이지 제목: {d['title']}", f"- 날짜 검증: {checks[i - 1]}", f"- 수치 시점: {timings[i - 1]}"]
+            if d.get("location"):
+                lines.append(f"- 대상 확인: 본문 선택 지역 '{d['location']}'" + (f" / {d['location_warn']}" if d.get("location_warn") else " (질문 지역과 충돌 없음)"))
             if d["meta"]:
                 lines.append(f"- 설명: {d['meta']}")
             if d["heads"]:

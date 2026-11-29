@@ -49,7 +49,10 @@ def main() -> None:
     out = vb.OUT_DIR / f"{datetime.now():%Y%m%d}_{args.name}.md"
     lines = [f"# {args.name}", "", f"- 수집 시각: {datetime.now():%Y-%m-%d %H:%M}", ""]
     for i, d in enumerate(visited, 1):
+        loc, _ = vb.location_check(d, "")
         lines += [f"## {i}. {d['title']}", "", f"- 주소: {d['final_url']}", ""]
+        if loc:
+            lines += [f"- 본문 선택 지역: '{loc}' (질문 지역과 같은지 확인할 것)", ""]
         for t_i, rows in enumerate(d.get("tables", []), 1):
             lines += [f"**표 {t_i}**", "", "```text"] + [r[:220] for r in rows] + ["```", ""]
         lines += ["본문 발췌:", "", "```text", d["text"][:1500].replace("```", "'''"), "```", ""]
