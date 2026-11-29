@@ -5,7 +5,7 @@ description: 사용자 화면에 Chrome을 띄워 마우스로 Google 검색하�
 
 # visible-browse
 
-> 버전 1.3.0. 기준 환경: Windows + Chrome, Aerogravity Nemotron 3 Ultra Free. macOS·Linux 코드 경로 추가(Apple Silicon에서 검증, Intel Mac·Linux 미검증, README 참고). 처음 설치했다면 `<PYTHON> install.py`로 경로 자리표시자를 실제 경로로 바꿔야 한다. 막히면 `<PYTHON> scripts/visible_browse.py --doctor`.
+> 버전 1.3.1. 기준 환경: Windows + Chrome, Aerogravity Nemotron 3 Ultra Free. macOS·Linux 코드 경로 추가(Apple Silicon에서 검증, Intel Mac·Linux 미검증, README 참고). 처음 설치했다면 `<PYTHON> install.py`로 경로 자리표시자를 실제 경로로 바꿔야 한다. 막히면 `<PYTHON> scripts/visible_browse.py --doctor`.
 
 > **에이전트 실행 방법**: 아래 명령을 run_command로 **그대로 한 줄로** 바로 실행한다.
 > - 스크립트(.py)를 read_file로 읽거나 설명하는 행동 금지.

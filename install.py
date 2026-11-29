@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""설치 후 한 번 실행: SKILL.template.md / README.template.md 의 <SKILL_DIR>, <PYTHON> 를
-실제 값으로 치환해 SKILL.md / README.md를 생성한다.
+"""설치 후 한 번 실행: SKILL.template.md 의 <SKILL_DIR>, <PYTHON> 를
+실제 값으로 치환해 SKILL.md를 생성한다.
 여러 번 실행해도 안전하며(매번 템플릿에서 새로 생성), 폴더를 옮긴 뒤 다시 실행하면 새 경로로 갱신된다.
 
     <PYTHON> install.py
@@ -29,8 +29,7 @@ else:
 
 # 템플릿 → 생성 파일 매핑
 templates = {
-    "SKILL.template.md": "SKILL.md",
-    "README.template.md": "README.md",
+    "SKILL.template.md": "SKILL.md",  # README.md는 사람이 읽는 고정 문서이므로 생성하지 않는다
 }
 
 for tmpl_name, out_name in templates.items():

@@ -6,7 +6,7 @@
 - 에이전트용 실행 규칙은 `SKILL.md`에 있습니다.
 
 ## 버전과 지원 환경
-- **버전: 1.3.0 (2026-11-29)**. 1.0.0(2026-11-28)은 최초 버전이며, 문제가 생기면 버전을 올려 수정합니다. 변경 내용은 `CHANGELOG.md`를 보세요.
+- **버전: 1.3.1 (2026-11-29)**. 1.0.0(2026-11-28)은 최초 버전이며, 문제가 생기면 버전을 올려 수정합니다. 변경 내용은 `CHANGELOG.md`를 보세요.
 - **개발·검증 기준**: Aerogravity의 **Nemotron 3 Ultra Free**(API 전용 모드) 에이전트가 `SKILL.md`를 읽고 실행하는 구성입니다. 규칙 문구와 실행 방식(한 줄 명령 실행, 다중 행 `python -c` 금지 등)은 이 에이전트의 특성에 맞춰 조정했습니다. 다른 에이전트나 모델에서는 같은 결과를 보장하지 않습니다.
 - **운영체제**
 
@@ -16,18 +16,18 @@
   | **macOS (Apple Silicon)** | **Apple Silicon에서 검증됨(2026-11-29)**. Chrome 경로 탐색, 전용 프로필 Chrome 종료(pkill), 창 올리기(osascript), 실행 옵션(--use-mock-keychain) 동작 확인. Intel Mac·다중 모니터·권한 팝업 없이 첫 실행하는 흐름은 미검증. |
   | Linux | **코드 경로 추가됨, 미검증**. Chrome 경로 탐색, 전용 프로필 Chrome 종료, 창 올리기(`wmctrl`), 실행 옵션(`--password-store=basic`, root·컨테이너의 `--no-sandbox`)을 넣었지만 실제 기기에서 시험하지 않았습니다. 문제가 있으면 `--doctor` 출력과 함께 알려 주세요 |
 
-- 문서의 `<SKILL_DIR>`는 이 스킬을 설치한 폴더입니다(아래 설치 참고).
+- 아래 `<설치 폴더>`는 이 스킬을 설치한 폴더입니다(아래 설치 참고). 명령의 `python`은 macOS·Linux에서는 `python3`로 바꿔 쓰세요.
 
 ## 설치 (Windows / macOS / Linux)
 
 **공통**
 1. Python 3.10 이상과 Chrome을 설치합니다.
-2. 이 저장소의 `requirements.txt`로 패키지를 설치합니다: `<PYTHON> -m pip install -r requirements.txt` (Chrome은 시스템에 설치된 것을 쓰므로 `playwright install`은 필요 없습니다).
+2. 이 저장소의 `requirements.txt`로 패키지를 설치합니다: `python -m pip install -r requirements.txt` (Chrome은 시스템에 설치된 것을 쓰므로 `playwright install`은 필요 없습니다).
 3. 이 폴더를 에이전트의 스킬 폴더에 복사합니다.
    - Windows: `%USERPROFILE%\.aerogravity\skills\visible-browse`
    - macOS/Linux: `~/.aerogravity/skills/visible-browse`
-4. 복사한 폴더에서 `<PYTHON> install.py`를 실행합니다. `SKILL.md`와 README의 `<SKILL_DIR>`이 실제 설치 경로로, `<PYTHON>`이 OS에 맞는 명령(`python` 또는 `python3`)으로 바뀝니다(여러 번 실행해도 안전, 폴더를 옮기면 다시 실행). 에이전트는 이 경로의 명령을 그대로 실행하므로 이 단계를 건너뛰면 실행되지 않습니다.
-5. `<PYTHON> scripts/visible_browse.py --doctor`로 환경을 점검합니다.
+4. 복사한 폴더에서 `python install.py`를 실행합니다. `SKILL.template.md`로 에이전트용 `SKILL.md`를 만들면서 자리표시자를 실제 설치 경로와 OS에 맞는 명령(`python` 또는 `python3`)으로 바꿉니다(여러 번 실행해도 안전, 폴더를 옮기면 다시 실행). 클론 직후에는 `SKILL.md`가 없고 `SKILL.template.md`만 있으며, 에이전트는 `SKILL.md`의 명령을 그대로 실행하므로 이 단계를 건너뛰면 스킬이 동작하지 않습니다.
+5. `python scripts/visible_browse.py --doctor`로 환경을 점검합니다.
 
 **macOS 추가 사항**
 - Chrome은 `/Applications/Google Chrome.app` 또는 `~/Applications/Google Chrome.app`에서 자동 탐색됩니다. 다른 위치면 `CHROME_PATH` 환경변수로 지정하세요.
@@ -35,18 +35,21 @@
 - Chrome이 키체인 접근 권한을 요구할 수 있습니다. `--use-mock-keychain` 플래그는 코드에 포함돼 있습니다.
 
 **Linux (미검증)**
-- `<PYTHON>`와 `/` 경로 구분자를 사용하세요. Chrome을 못 찾으면 `CHROME_PATH`에 실행 파일 경로를 지정하세요.
+- `python3`와 `/` 경로 구분자를 사용하세요. Chrome을 못 찾으면 `CHROME_PATH`에 실행 파일 경로를 지정하세요.
 
 ## 구성
 | 파일 | 역할 |
 |---|---|
-| `SKILL.md` | 에이전트가 따르는 실행 명령과 규칙(범용 규칙, 시세·금융 부록) |
+| `SKILL.template.md` | 에이전트용 규칙의 원본(자리표시자 포함). `install.py`가 이것으로 `SKILL.md`를 만듦 |
+| `SKILL.md` | (설치 후 생성) 에이전트가 따르는 실행 명령과 규칙(범용 규칙, 시세·금융 부록) |
+| `install.py` | 설치 폴더 경로와 OS별 python 명령을 넣어 `SKILL.md` 생성 |
 | `scripts/visible_browse.py` | 구글 검색 → 상위 사이트 방문 → md 저장 |
 | `scripts/visit_urls.py` | 검색 없이 지정한 URL 방문 → md 저장 |
+| `CHANGELOG.md`, `LICENSE` | 변경 이력, MIT 라이선스 |
 
 ## 사용 예
 ```
-<PYTHON> "<SKILL_DIR>/scripts/visible_browse.py" "2026년 11월 28일 서울 날씨" --visit 4
+python "<설치 폴더>/scripts/visible_browse.py" "2026년 11월 28일 서울 날씨" --visit 4
 ```
 필요 환경: Python 3.10 이상, `playwright` 패키지(`requirements.txt`), Chrome.
 

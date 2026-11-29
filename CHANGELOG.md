@@ -1,5 +1,9 @@
 # 변경 이력
 
+## 1.3.1 (2026-11-29)
+- **README.md 복구**: 1.3.0에서 README를 install.py 생성본으로 바꾸면서 저장소에 `README.md`가 없어져 GitHub에 소개 글이 표시되지 않았음. `README.md`를 저장소에 포함하는 고정 문서로 되돌림(명령은 `python`, macOS·Linux는 `python3`로 안내). `README.template.md` 삭제, install.py는 `SKILL.md`만 생성
+- 1.3.0 항목 정정: install.py는 이전 치환값을 되돌려 치환하지 않고 매번 템플릿에서 새로 생성함(역치환은 `python`→`python3` 같은 문자열을 망가뜨릴 수 있어 제거). `.skill_dir`·`.skill_python`은 기록용이며 로직에는 쓰지 않음. 생성본은 `SKILL.md`뿐이며 `.gitignore`로 제외
+
 ## 1.3.0 (2026-11-29)
 macOS (Apple Silicon, macOS 26.7.1) 실기 검증 완료. Windows 동작은 그대로 유지(sys.platform 분기).
 
