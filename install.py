@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """설치 후 한 번 실행: SKILL.template.md / README.template.md 의 <SKILL_DIR>, <PYTHON> 를
 실제 값으로 치환해 SKILL.md / README.md를 생성한다.
-여러 번 실행해도 안전하며, 폴더를 옮긴 뒤 다시 실행하면 새 경로로 갱신된다.
+여러 번 실행해도 안전하며(매번 템플릿에서 새로 생성), 폴더를 옮긴 뒤 다시 실행하면 새 경로로 갱신된다.
 
     <PYTHON> install.py
 """
@@ -15,21 +15,17 @@ except Exception:
 
 root = Path(__file__).resolve().parent
 
-# 자리표시자 치환 이력 기록 파일들
-SKILL_DIR_MARKER = root / ".skill_dir"       # 직전에 치환해 넣은 <SKILL_DIR> 경로
-PYTHON_MARKER = root / ".skill_python"       # 직전에 치환해 넣은 <PYTHON> 명령
+# 설치 기록(참고용). 생성본은 항상 템플릿에서 만들어지므로 로직에는 쓰지 않는다.
+SKILL_DIR_MARKER = root / ".skill_dir"
+PYTHON_MARKER = root / ".skill_python"
 
-new_dir = str(root)
+new_dir = root.as_posix()  # Windows도 / 경로를 받는다(문서의 / 표기와 일치)
 
 # OS에 맞는 python 명령 결정
 if sys.platform == "win32":
     new_python = "python"
 else:
     new_python = "python3"
-
-# 이전 값 읽기
-old_dir = SKILL_DIR_MARKER.read_text(encoding="utf-8").strip() if SKILL_DIR_MARKER.exists() else ""
-old_python = PYTHON_MARKER.read_text(encoding="utf-8").strip() if PYTHON_MARKER.exists() else ""
 
 # 템플릿 → 생성 파일 매핑
 templates = {
@@ -46,15 +42,8 @@ for tmpl_name, out_name in templates.items():
 
     t = tmpl_path.read_text(encoding="utf-8")
 
-    # <SKILL_DIR> 치환
-    t = t.replace("<SKILL_DIR>", new_dir)
-    if old_dir and old_dir != new_dir:
-        t = t.replace(old_dir, new_dir)
-
-    # <PYTHON> 치환
-    t = t.replace("<PYTHON>", new_python)
-    if old_python and old_python != new_python:
-        t = t.replace(old_python, new_python)
+    # 항상 템플릿에서 새로 생성하므로 이전 값으로 되돌려 치환할 필요가 없다(멱등, 폴더 이동 후 재실행도 안전)
+    t = t.replace("<SKILL_DIR>", new_dir).replace("<PYTHON>", new_python)
 
     out_path.write_text(t, encoding="utf-8")
     print(f"{out_name}: 생성/갱신 완료 ({tmpl_name} → {out_name})")
