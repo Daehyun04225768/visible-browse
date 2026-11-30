@@ -744,10 +744,9 @@ RANGE_RE = re.compile(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일\s*(?:[~\-–]|부터)\
 
 
 def week_range(today: date):
-    """'이번 주'의 월~금. 토·일이면 방금 끝난 주(월~금), 평일이면 월요일~오늘."""
+    """'이번 주'의 월~금. 평일이면 그 주 월~금, 토·일이면 방금 끝난 주(월~금)."""
     mon = today - timedelta(days=today.weekday())
-    end = mon + timedelta(days=4)
-    return mon, (end if today.weekday() >= 5 else min(end, today))
+    return mon, mon + timedelta(days=4)
 
 
 def normalize_relative(query: str, today: date) -> str:
