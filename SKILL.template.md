@@ -5,7 +5,7 @@ description: 사용자 화면에 Chrome을 띄워 마우스로 Google 검색하�
 
 # visible-browse
 
-> 버전 1.3.1. 기준 환경: Windows + Chrome, Aerogravity Nemotron 3 Ultra Free. macOS·Linux 코드 경로 추가(Apple Silicon에서 검증, Intel Mac·Linux 미검증, README 참고). 처음 설치했다면 `<PYTHON> install.py`로 경로 자리표시자를 실제 경로로 바꿔야 한다. 막히면 `<PYTHON> scripts/visible_browse.py --doctor`.
+> 버전 1.3.2. 기준 환경: Windows + Chrome, Aerogravity Nemotron 3 Ultra Free. macOS·Linux 코드 경로 추가(Apple Silicon에서 검증, Intel Mac·Linux 미검증, README 참고). 처음 설치했다면 `<PYTHON> install.py`로 경로 자리표시자를 실제 경로로 바꿔야 한다. 막히면 `<PYTHON> scripts/visible_browse.py --doctor`.
 
 > **에이전트 실행 방법**: 아래 명령을 run_command로 **그대로 한 줄로** 바로 실행한다.
 > - 스크립트(.py)를 read_file로 읽거나 설명하는 행동 금지.
@@ -45,6 +45,7 @@ description: 사용자 화면에 Chrome을 띄워 마우스로 Google 검색하�
   시세가 아닌 질문(예: 신제품 사양, 행사 일정, 뉴스 요약)에서는 `수치 시점` 줄과 부록 규칙을 무시해도 된다.
 
 ## 날짜·연도 규칙 (중요, 범용)
+- 검색어의 "이번 주/금주"는 스크립트가 실제 날짜 범위(월~금)로 바꿔 검색한다. 그래도 가능하면 에이전트가 날짜를 직접 써서 실행한다.
 - 오늘 날짜를 기준으로 **검색어에 연도를 포함**한다. 예: "2026년 11월 28일 서울 날씨", "2026년 아이폰 신제품 사양". "오늘/최근/이번 주" 같은 표현은 날짜로 바꿔서 쓴다.
 - 연도가 없으면 스크립트가 올해(현재 연도)를 자동으로 붙인다. 그래도 사용자가 말한 날짜를 검색어에 직접 넣는 것이 가장 정확하다.
 - 결과 .md에는 `## 날짜 검증 요약`과 사이트별 `- 날짜 검증:` 줄이 있다.

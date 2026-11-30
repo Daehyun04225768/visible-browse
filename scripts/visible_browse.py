@@ -27,7 +27,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -739,8 +739,35 @@ DATE_PATS = (
 MD_RE = re.compile(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일")
 
 
+WEEK_RE = re.compile(r"이번\s*주(?:간)?|금주")
+RANGE_RE = re.compile(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일\s*(?:[~\-–]|부터)\s*(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*일")
+
+
+def week_range(today: date):
+    """'이번 주'의 월~금. 토·일이면 방금 끝난 주(월~금), 평일이면 월요일~오늘."""
+    mon = today - timedelta(days=today.weekday())
+    end = mon + timedelta(days=4)
+    return mon, (end if today.weekday() >= 5 else min(end, today))
+
+
+def normalize_relative(query: str, today: date) -> str:
+    """'이번 주/금주'를 실제 날짜 범위로 바꾼다(모델이 날짜로 바꾸지 않아 오래된 자료가 나온 사례 대응)."""
+    if not WEEK_RE.search(query):
+        return query
+    a, b = week_range(today)
+    rng = f"{a.year}년 {a.month}월 {a.day}일 ~ {b.month}월 {b.day}일"
+    return WEEK_RE.sub(rng, query, count=1)
+
+
 def parse_target(query: str, year: int):
-    """검색어에서 요청 날짜(월/일)를 읽는다. 없으면 None."""
+    """검색어에서 요청 날짜(월/일)를 읽는다. 기간(11월 23일 ~ 11월 27일)이면 (시작, 끝). 없으면 None."""
+    r = RANGE_RE.search(query)
+    if r:
+        try:
+            m1, d1, m2, d2 = int(r.group(1)), int(r.group(2)), int(r.group(3) or r.group(1)), int(r.group(4))
+            return (date(year, m1, d1), date(year, m2, d2))
+        except ValueError:
+            pass
     m = MD_RE.search(query)
     if not m:
         return None
@@ -767,7 +794,18 @@ def date_check(d: dict, year: int, target=None) -> str:
     """수집 본문의 날짜가 요청 연도/날짜와 맞는지 점검한다.
     요청 날짜가 있으면: 일치=OK, 1~3일 전=주의(주말·휴장일 허용), 그 외=⚠."""
     dates = found_dates(d)
-    if target and dates:
+    if isinstance(target, tuple) and dates:
+        lo, hi = target
+        inside = sorted(x for x in dates if lo <= x <= hi)
+        if inside:
+            return f"OK (게시일 {inside[-1]} 요청 기간 {lo}~{hi} 내)"
+        prior = [x for x in dates if 0 < (lo - x).days <= 3]
+        if prior:
+            latest = max(prior)
+            return f"주의: {latest} 자료(기간 시작 {(lo - latest).days}일 전, 주말·휴장일이면 정상) - 기준 날짜를 밝히고 사용"
+        shown = ", ".join(str(x) for x in sorted(dates)[-3:])
+        return f"⚠ 요청 기간({lo}~{hi})과 다른 날짜 자료: {shown} - 요약에 사용 금지"
+    if target and dates and not isinstance(target, tuple):
         if target in dates:
             return f"OK (게시일 {target} 일치)"
         prior = [x for x in dates if 0 < (target - x).days <= 3]
@@ -853,6 +891,10 @@ def location_check(d: dict, query: str):
 
 def run(query: str, scrolls: int, limit: int, visit: int, page_scrolls: int, login_wait: int = 300) -> Path:
     year = datetime.now().year
+    _q = normalize_relative(query, date.today())
+    if _q != query:
+        print(f"   ('이번 주'를 날짜로 바꿨습니다: {_q})")
+        query = _q
     if not YEAR_RE.search(query):
         query = f"{year}년 {query}"
         print(f"   (검색어에 연도가 없어 '{year}년'을 붙였습니다)")
@@ -929,7 +971,7 @@ def run(query: str, scrolls: int, limit: int, visit: int, page_scrolls: int, log
         stale = sum(c.startswith("⚠") for c in checks)
         caution = sum(c.startswith("주의") for c in checks)
         lines += ["", "## 날짜 검증 요약", ""]
-        lines.append(f"- 요청: {target or str(year) + '년'} / 수집 {len(visited)}곳 중 일치·허용 {len(visited) - stale}곳, 주의(며칠 전 자료) {caution}곳"
+        lines.append(f"- 요청: {(str(target[0]) + ' ~ ' + str(target[1])) if isinstance(target, tuple) else (target or str(year) + '년')} / 수집 {len(visited)}곳 중 일치·허용 {len(visited) - stale}곳, 주의(며칠 전 자료) {caution}곳"
                      + (f", 오래된 자료 의심 {stale}곳 ⚠ 요약에서 제외할 것" if stale else ""))
         if intraday:
             lines.append(f"- 시점: 장중·잠정 수치 의심 {intraday}곳 ⚠ 증시 지표(종가·수급)는 '마감 후 자료로 보임'인 사이트의 값을 기준으로 삼을 것. 환율·금 등 실시간 시세는 가장 최근 시각의 값을 기준값으로 쓰되 시각을 함께 적을 것. 다른 사이트와 크게 다른 값은 이전 날짜 값일 수 있으니 따로 표시할 것")
