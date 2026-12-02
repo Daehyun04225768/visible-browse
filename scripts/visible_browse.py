@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
 """
-눈에 보이는 브라우저 검색 수집기 (Playwright + Chrome CDP)
+눈에 보이는 브라우저 웹 조사·증거 수집기 (Playwright + Chrome CDP) — 1.4.0
 
 - 실제 Chrome 창을 띄우고(headed), 마우스 이동 / 타이핑 / 스크롤을 천천히 수행합니다.
 - CDP 마우스 이벤트는 OS 커서를 움직이지 않으므로, 화면에 빨간 점(가상 커서)을 그려 보여줍니다.
-- 검색 결과 제목/링크를 마크다운으로 저장합니다.
+- 수집만 합니다: 검색 결과(Google 순서 그대로), 방문한 페이지의 추출 텍스트·표·URL·게시일 후보·접근 시각·수집 상태.
+  요약·분석·판정은 하지 않으며, 경고는 문자열 일치 같은 기계적 검사입니다(자료를 제외하거나 실패로 바꾸지 않음).
 
 사용법:
-    pip install playwright
-    python visible_browse.py "최근 일주일 한국 주식 현황 분석"
-    python visible_browse.py "생성AI 창업" --scrolls 6 --limit 8
+    python visible_browse.py "이번 주 코스피 반도체 섹터"
+    python visible_browse.py "생성AI 창업" --scrolls 6 --limit 8 --max-chars 0 --no-json
 
-주의: Google이 캡차/비정상 트래픽 안내를 띄우면 우회하지 않고 중단합니다.
-      그 경우 창에서 직접 처리한 뒤 다시 실행하세요.
+종료 코드: 0 증거 저장(검색 결과 0건 포함) · 1 Chrome·검색 페이지 접근 실패 · 2 Google 캡차(우회하지 않고 중단)
 """
 
 import argparse
@@ -40,6 +39,10 @@ for _stream in (sys.stdout, sys.stderr):  # cp949 콘솔에서도 특수문자(�
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
+
+import evidence as ev
+
+VERSION = "1.4.0"
 
 CURSOR_JS = """
 (() => {
@@ -485,12 +488,13 @@ EXTRACT_JS = r"""
     .map(el => { const t = (el.textContent || '').trim().length; return {el, t, p: t - 2 * linkLen(el)}; })
     .filter(c => c.t > 200);
   let best = document.body;
+  let basis = 'body_fallback';
   if (artEls.length) {
-    best = artEls[0].el;
+    best = artEls[0].el; basis = 'article_selector';
   } else if (cands.length) {
     const max = Math.max(...cands.map(c => c.p));
     if (max > 0) {
-      best = cands.filter(c => c.p >= 0.85 * max).sort((a, b) => a.t - b.t)[0].el;
+      best = cands.filter(c => c.p >= 0.85 * max).sort((a, b) => a.t - b.t)[0].el; basis = 'link_ratio_score';
     }
   }
 
@@ -514,7 +518,7 @@ EXTRACT_JS = r"""
   let lines = render(best);
   // 선택한 컨테이너가 비었으면(로그인 창 등을 잘못 고른 경우) body 전체로 재시도
   if (lines.join('').length < 80 && best !== document.body) {
-    best = document.body;
+    best = document.body; basis = 'body_fallback';
     lines = render(best);
   }
 
@@ -532,7 +536,8 @@ EXTRACT_JS = r"""
   return {
     title: document.title, meta: meta, heads: heads, tables: tables,
     container: best.tagName.toLowerCase() + (best.id ? '#' + best.id : ''),
-    text: lines.join('\n').slice(0, 4000),
+    container_basis: basis, table_count: tables.length,
+    text: lines.join('\n'),
   };
 }
 """
@@ -566,7 +571,6 @@ GATE_OVERLAY_JS = r"""
 """
 
 GATE_STATE = {"v": None}
-LAST_SKIPPED: list = []  # (제목, 주소, 사유) - 결과 .md에 기록
 
 
 def detect_gate(page, data) -> str:
@@ -604,27 +608,6 @@ def wait_for_user_login(page, reason: str, timeout_s: int) -> str:
     return "timeout"
 
 
-NEG_WORDS = ("캘린더", "달력", "휴장", "일정 안내", "채용", "로그인", "회원가입")
-# 값이 동적으로 채워지는 은행·조회 메뉴 페이지: 본문에 수치가 없는 경우가 많아 후순위로 보낸다
-MENU_WORDS = ("환율조회", "기간별환율", "일자별 환율", "환율종합", "환율/환가료율", "환율/외화예금", "고시표", "통화별")
-
-
-
-def rank_results(results: list, query: str, year: int) -> list:
-    """제목이 검색어와 맞고 오래된 연도/무관한 페이지가 아닌 결과를 앞으로 보낸다(안정 정렬)."""
-    tokens = [t for t in re.split(r"\s+", query) if len(t) >= 2 and not re.fullmatch(r"\d+(년|월|일)?", t)]
-
-    def score(r: dict) -> int:
-        title = r["title"]
-        s = sum(2 for t in tokens if t in title)
-        s -= sum(4 for w in NEG_WORDS if w in title)
-        s -= 3 if any(w in title for w in MENU_WORDS) else 0
-        ys = {int(y) for y in YEAR_RE.findall(title)}
-        if ys and year not in ys:
-            s -= 6
-        return s
-
-    return sorted(results, key=lambda r: -score(r))
 
 
 def collect_page(page, human, page_scrolls: int) -> dict:
@@ -645,97 +628,165 @@ def collect_page(page, human, page_scrolls: int) -> dict:
     return data
 
 
-def visit_sites(page, human, results, count: int, page_scrolls: int,
-                query: str = "", login_wait: int = 300) -> list:
-    """검색 결과를 우선순위대로 열어 스크롤하며 본문을 수집. 로그인 필요 시 사용자 선택을 기다린다."""
-    pages = []
-    LAST_SKIPPED.clear()
+BOT_PATTERNS = (
+    "just a moment", "checking your browser", "verify you are human", "verifying you are human",
+    "attention required", "enable javascript and cookies", "ddos protection", "are you a robot",
+    "access denied", "request blocked", "ray id", "cloudflare", "captcha", "security check",
+    "보안 검증", "보안 확인", "사람인지 확인", "로봇이 아닙니다", "비정상적인 접근", "비정상적인 트래픽", "접근이 차단",
+)
+
+
+def detect_bot_block(data: dict) -> str:
+    """Cloudflare·보안 검증·봇 차단 페이지면 해당 문구를, 아니면 빈 문자열을 돌려준다(본문이 짧은 페이지만 판정)."""
+    text = data.get("text", "")
+    if len(text) >= 1500:
+        return ""
+    low = (data.get("title", "") + "\n" + text).lower()
+    return next((p for p in BOT_PATTERNS if p in low), "")
+
+
+EXTRACTION_NORMALIZATION = ["whitespace_collapsed", "lines_under_2_chars_dropped", "duplicate_lines_removed", "noise_selectors_removed"]
+WEEKDAYS = ("월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일")
+
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def extraction_record(data: dict) -> dict:
+    """추출 방식 기록(어떤 컨테이너에서 어떤 정리를 거쳐 얻은 텍스트인지)."""
+    return {"schema_version": ev.EXTRACTION_SCHEMA_VERSION, "method": "container innerText",
+            "container": data.get("container", ""), "container_basis": data.get("container_basis", "none"),
+            "normalization": list(EXTRACTION_NORMALIZATION), "tables_extracted_separately": True,
+            "table_count": len(data.get("tables", [])), "table_caps": {"max_tables": 3, "max_rows": 15}, "headings_cap": 10}
+
+
+def gate_phrase_hit(data: dict) -> bool:
+    """제목·본문에 로그인/구독 안내 문구가 있는지(문자열 일치). 본문이 충분히 길면 수집은 계속하고 '부분'으로만 기록한다."""
+    low = (data.get("title", "") + "\n" + data.get("text", "")).lower()
+    return any(p.lower() in low for p in GATE_PATTERNS)
+
+
+def visit_page(page, human, url: str, page_scrolls: int, login_wait: int = 300) -> dict:
+    """URL 하나를 방문해 증거 재료를 모은다. 판정은 ev.classify_page가 한다(예외는 access_error로 기록)."""
+    info = {"requested_url": url, "final_url": url, "accessed_at": now_iso(), "nav_error": None, "host_blocked": False,
+            "bot_phrase": "", "gate_failed": False, "gate_phrase": False, "load_timeout": False, "detail": None, "data": None}
+    try:
+        for attempt in (1, 2):
+            try:
+                page.goto(url, wait_until="domcontentloaded", timeout=25000)
+                break
+            except Exception as ge:
+                # 직전 사이트의 차단·인증서 오류 페이지가 남아 있으면 이동이 끼어들기로 실패한다: 잠시 기다린 뒤 한 번만 재시도
+                if attempt == 1 and "interrupted by another navigation" in str(ge):
+                    time.sleep(3)
+                    continue
+                raise
+        try:
+            page.wait_for_load_state("load", timeout=8000)
+        except PlaywrightTimeout:
+            info["load_timeout"] = True
+        info["final_url"] = page.url
+        host = urlparse(page.url).hostname or ""
+        if host in SKIP_HOSTS:
+            info["host_blocked"] = True
+            info["detail"] = f"검색 엔진 주소로 이동됨({host})"
+            return info
+        inject_cursor(page)
+        time.sleep(1.0)
+        data = collect_page(page, human, page_scrolls)
+        info["data"] = data
+        bot = detect_bot_block(data)
+        if bot:
+            info["bot_phrase"] = bot
+            return info
+        reason = detect_gate(page, data)
+        if reason:
+            gate_url = page.url
+            choice = wait_for_user_login(page, reason, login_wait) if login_wait > 0 else "skip"
+            if choice != "done":
+                info["gate_failed"] = True
+                info["detail"] = f"로그인/구독 필요({reason}) - " + ("사용자가 로그인 안 함" if choice == "skip" else "대기 시간 초과")
+                return info
+            print("     로그인 완료 확인: 원래 페이지를 다시 열어 수집합니다")
+            page.goto(gate_url, wait_until="domcontentloaded", timeout=25000)
+            try:
+                page.wait_for_load_state("load", timeout=8000)
+            except PlaywrightTimeout:
+                info["load_timeout"] = True
+            inject_cursor(page)
+            data = collect_page(page, human, max(2, page_scrolls // 2))
+            info["data"] = data
+            if detect_gate(page, data):
+                info["gate_failed"] = True
+                info["detail"] = "로그인 후에도 본문을 읽지 못함"
+                return info
+            info["final_url"] = page.url
+        info["gate_phrase"] = gate_phrase_hit(data)
+    except Exception as e:  # 사이트 하나 실패해도 계속 진행
+        msg = (str(e).splitlines() or [type(e).__name__])[0]
+        m = re.search(r"net::\w+", msg)
+        info["nav_error"] = m.group(0) if m else msg[:80]
+        info["detail"] = "오류 " + info["nav_error"]
+        time.sleep(3)  # 차단·인증서 오류 페이지가 정리될 때까지 대기(바로 이동하면 연쇄 실패)
+    return info
+
+
+def build_source(sid: str, rank, input_index, info: dict, qc: dict, max_chars: int) -> dict:
+    """방문 결과를 증거 레코드로 만든다. 경고는 문자열 일치 같은 기계적 검사이며 자료를 제외하거나 실패로 바꾸지 않는다."""
+    data = info.get("data") or {}
+    text = data.get("text", "")
+    title, meta, heads = data.get("title", ""), data.get("meta", ""), list(data.get("heads", []))
+    st = ev.classify_page(nav_error=info["nav_error"], host_blocked=info["host_blocked"], bot_phrase=info["bot_phrase"],
+                          gate_failed=info["gate_failed"], text_len=len(text), gate_phrase=info["gate_phrase"],
+                          load_timeout=info["load_timeout"])
+    detail = None
+    if st["failure"] == "bot_block":
+        detail = f"봇·보안 검증 문구 '{info['bot_phrase']}'"
+    elif st["failure"] == "empty_body":
+        detail = "추출 본문 0자"
+    elif st["failure"]:
+        detail = info.get("detail")
+    saved, orig, n, trunc = ev.truncate_body(text, max_chars)
+    final_url = info["final_url"]
+    pub, oth = ev.extract_date_candidates(title, final_url, meta, heads, saved, qc["query_year"], qc["system_year"])
+    counts = ev.query_term_counts(qc["terms"], title, meta, " ".join(heads), saved)
+    reg = region_evidence(data, qc["executed"]) if data else None
+    warnings = []
+    if st["status"] != "failed":
+        warnings = ev.build_warnings(len(text), counts, ev.date_candidate_warning(pub + oth, qc["target"]), reg)
+    return ev.make_source(sid, rank, input_index, info["requested_url"], final_url, info["accessed_at"], st, detail,
+                          title, meta, heads, pub, oth, reg, counts, warnings, extraction_record(data),
+                          {"original_chars": orig, "saved_chars": n, "truncated": trunc, "text": saved},
+                          [list(t) for t in data.get("tables", [])])
+
+
+def collect_sources(page, human, targets: list, visit: int, page_scrolls: int, qc: dict,
+                    login_wait: int = 300, max_chars: int = ev.DEFAULT_MAX_CHARS) -> list:
+    """목록 순서 그대로 방문한다(재정렬·제외 없음). 수집 성공(부분 포함)이 visit개가 될 때까지 시도하고, 실패도 모두 기록한다."""
+    sources, done = [], 0
     try:
         page.expose_function("__vbChoose", lambda c: GATE_STATE.update(v=c))
     except Exception:
         pass  # 이미 등록됨
     focus_window(page)
-    ordered = rank_results(results, query, datetime.now().year) if query else list(results)
-    for idx, r in enumerate(ordered, 1):
-        if len(pages) >= count:
+    for n, t in enumerate(targets, 1):
+        if done >= visit:
             break
-        print(f"5-{idx}) 방문: {r['title'][:40]}")
+        print(f"5-{n}) 방문: {(t.get('title') or t['url'])[:40]}")
+        info = visit_page(page, human, t["url"], page_scrolls, login_wait)
+        src = build_source(f"S{len(sources) + 1}", t.get("rank"), t.get("input_index"), info, qc, max_chars)
+        sources.append(src)
+        if src["failure"]:
+            print(f"     수집 실패: {src['failure']['code']} - {src['failure']['detail']}")
+        else:
+            done += 1
+            print(f"     수집 {'완료' if src['status'] == 'success' else '(부분)'}: {src['final_url'][:70]}")
+    return sources
 
-        def skip(reason: str) -> None:
-            LAST_SKIPPED.append((r["title"], r.get("final_url") or r["url"], reason))
-            print(f"     건너뜀: {reason}")
-
-        try:
-            for attempt in (1, 2):
-                try:
-                    page.goto(r["url"], wait_until="domcontentloaded", timeout=25000)
-                    break
-                except Exception as ge:
-                    # 직전 사이트의 차단·인증서 오류 페이지가 남아 있으면 이동이 끼어들기로 실패한다: 잠시 기다린 뒤 한 번만 재시도
-                    if attempt == 1 and "interrupted by another navigation" in str(ge):
-                        time.sleep(3)
-                        continue
-                    raise
-            try:
-                page.wait_for_load_state("load", timeout=8000)
-            except PlaywrightTimeout:
-                pass
-            host = (urlparse(page.url).hostname or "")
-            if host in SKIP_HOSTS:
-                print(f"     건너뜀 (웹페이지 아님): {host}")
-                continue
-            r["final_url"] = page.url
-            inject_cursor(page)
-            time.sleep(1.0)
-            data = collect_page(page, human, page_scrolls)
-
-            reason = detect_gate(page, data)
-            if reason:
-                gate_url = page.url
-                choice = wait_for_user_login(page, reason, login_wait) if login_wait > 0 else "skip"
-                if choice != "done":
-                    skip(f"로그인/구독 필요({reason}) - " + ("사용자가 로그인 안 함" if choice == "skip" else "대기 시간 초과"))
-                    continue
-                print("     로그인 완료 확인: 원래 페이지를 다시 열어 수집합니다")
-                page.goto(gate_url, wait_until="domcontentloaded", timeout=25000)
-                try:
-                    page.wait_for_load_state("load", timeout=8000)
-                except PlaywrightTimeout:
-                    pass
-                inject_cursor(page)
-                data = collect_page(page, human, max(2, page_scrolls // 2))
-                if detect_gate(page, data):
-                    skip("로그인 후에도 본문을 읽지 못함")
-                    continue
-                r["final_url"] = page.url
-
-            if len(data["text"]) < 150:
-                skip(f"본문이 너무 짧음({len(data['text'])}자)")
-                continue
-            verdict = date_check(data, datetime.now().year, parse_target(query, datetime.now().year))
-            if verdict.startswith("⚠"):
-                skip(verdict)
-                continue
-            data["search_title"] = r["title"]
-            data["location"], data["location_warn"] = location_check(data, query)
-            if data["location_warn"]:
-                print(f"     {data['location_warn']}")
-            pages.append(data)
-            print(f"     수집 완료: {page.url[:70]}")
-        except Exception as e:  # 사이트 하나 실패해도 계속 진행
-            msg = (str(e).splitlines() or [type(e).__name__])[0]
-            m = re.search(r"net::\w+", msg)
-            skip("오류 " + (m.group(0) if m else msg[:80]))
-            time.sleep(3)  # 차단·인증서 오류 페이지가 정리될 때까지 대기(바로 이동하면 연쇄 실패)
-    return pages
 
 
 YEAR_RE = re.compile(r"(?<!\d)(20[0-3]\d)(?!\d)")
-DATE_PATS = (
-    re.compile(r"(?<!\d)(20[0-3]\d)\s*[.\-/]\s*(\d{1,2})\s*[.\-/]\s*(\d{1,2})(?!\d)"),
-    re.compile(r"(?<!\d)(20[0-3]\d)\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일"),
-    re.compile(r"(?<!\d)(20[0-3]\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])"),  # URL의 20261127 형태
-)
 MD_RE = re.compile(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일")
 
 
@@ -744,22 +795,34 @@ RANGE_RE = re.compile(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일\s*(?:[~\-–]|부터)\
 
 
 def week_range(today: date):
-    """'이번 주'의 월~금. 평일이면 그 주 월~금, 토·일이면 방금 끝난 주(월~금)."""
+    """'이번 주' 범위. 평일이면 그 주 월요일~오늘(아직 오지 않은 날짜는 넣지 않는다, 월요일이면 그날 하루),
+    토·일이면 방금 끝난 주의 월요일~금요일. 자료가 부족해도 이전 주나 미래 날짜로 임의 확대하지 않는다."""
     mon = today - timedelta(days=today.weekday())
-    return mon, mon + timedelta(days=4)
+    if today.weekday() >= 5:
+        return mon, mon + timedelta(days=4)
+    return mon, today
+
+
+def _range_text(a: date, b: date) -> str:
+    if a == b:
+        return f"{a.year}년 {a.month}월 {a.day}일"
+    return f"{a.year}년 {a.month}월 {a.day}일 ~ {b.month}월 {b.day}일"
 
 
 def normalize_relative(query: str, today: date) -> str:
-    """'이번 주/금주'를 실제 날짜 범위로 바꾼다(모델이 날짜로 바꾸지 않아 오래된 자료가 나온 사례 대응)."""
+    """'이번 주/금주'를 실제 날짜(범위)로 바꾼다(모델이 날짜를 직접 계산하면 틀리므로 스크립트가 시스템 날짜로 변환).
+    범위가 하루뿐이면(월요일) 단일 날짜로 바꾼다."""
     if not WEEK_RE.search(query):
         return query
     a, b = week_range(today)
-    rng = f"{a.year}년 {a.month}월 {a.day}일 ~ {b.month}월 {b.day}일"
-    return WEEK_RE.sub(rng, query, count=1)
+    return WEEK_RE.sub(_range_text(a, b), query, count=1)
 
 
 def parse_target(query: str, year: int):
     """검색어에서 요청 날짜(월/일)를 읽는다. 기간(11월 23일 ~ 11월 27일)이면 (시작, 끝). 없으면 None."""
+    ym = re.search(r"(?<!\d)(20[0-3]\d)\s*년", query)
+    if ym:
+        year = int(ym.group(1))  # 검색어에 연도가 있으면 그 연도를 쓴다(현재 연도로 덮어쓰지 않는다)
     r = RANGE_RE.search(query)
     if r:
         try:
@@ -774,78 +837,6 @@ def parse_target(query: str, year: int):
         return date(year, int(m.group(1)), int(m.group(2)))
     except ValueError:
         return None
-
-
-def found_dates(d: dict) -> set:
-    src = " ".join([d.get("final_url", ""), d.get("title", ""), d.get("meta", ""),
-                    " ".join(d.get("heads", [])), d.get("text", "")[:600]])
-    out = set()
-    for pat in DATE_PATS:
-        for y, mo, dd in pat.findall(src):
-            try:
-                out.add(date(int(y), int(mo), int(dd)))
-            except ValueError:
-                pass
-    return out
-
-
-def date_check(d: dict, year: int, target=None) -> str:
-    """수집 본문의 날짜가 요청 연도/날짜와 맞는지 점검한다.
-    요청 날짜가 있으면: 일치=OK, 1~3일 전=주의(주말·휴장일 허용), 그 외=⚠."""
-    dates = found_dates(d)
-    if isinstance(target, tuple) and dates:
-        lo, hi = target
-        inside = sorted(x for x in dates if lo <= x <= hi)
-        if inside:
-            return f"OK (게시일 {inside[-1]} 요청 기간 {lo}~{hi} 내)"
-        prior = [x for x in dates if 0 < (lo - x).days <= 3]
-        if prior:
-            latest = max(prior)
-            return f"주의: {latest} 자료(기간 시작 {(lo - latest).days}일 전, 주말·휴장일이면 정상) - 기준 날짜를 밝히고 사용"
-        shown = ", ".join(str(x) for x in sorted(dates)[-3:])
-        return f"⚠ 요청 기간({lo}~{hi})과 다른 날짜 자료: {shown} - 요약에 사용 금지"
-    if target and dates and not isinstance(target, tuple):
-        if target in dates:
-            return f"OK (게시일 {target} 일치)"
-        prior = [x for x in dates if 0 < (target - x).days <= 3]
-        if prior:
-            latest = max(prior)
-            return f"주의: {latest} 자료({(target - latest).days}일 전, 주말·휴장일이면 정상) - 기준 날짜를 밝히고 사용"
-        shown = ", ".join(str(x) for x in sorted(dates)[-3:])
-        return f"⚠ 요청일({target})과 다른 날짜 자료: {shown} - 요약에 사용 금지"
-    head = " ".join([d.get("final_url", ""), d.get("title", ""), d.get("meta", ""),
-                     " ".join(d.get("heads", [])), d.get("text", "")[:800]])
-    years = sorted({int(y) for y in YEAR_RE.findall(head)})
-    if not years:
-        return "연도 표기 없음 - 날짜를 본문에서 직접 확인할 것"
-    if year in years:
-        return f"OK ({year}년 표기 확인)"
-    return f"⚠ 오래된 자료 의심: 본문 연도 {', '.join(map(str, years))} (요청 연도 {year}) - 요약에 사용 금지"
-
-
-INTRADAY_HINTS = ("장 마감까지", "장 마감 전", "마감 전", "잠정", "현재 기준",
-                  "장중 집계", "장중 현재", "분 현재", "시 현재")
-INTRADAY_RE = re.compile(r"오[전후][ ]*[0-9]{1,2}시[ ]*[0-9]{0,2}분?[ ]*(현재|기준)")
-FINAL_HINTS = ("마감했", "마감하", "마감한", "마감 후", "종가", "마감 시황", "마감시황")
-
-
-def timing_check(d: dict) -> str:
-    """수치가 '마감 후 확정'인지 '장중·잠정'인지 문구로 추정한다(추정일 뿐이므로 원문 확인 필요)."""
-    src = " ".join([d.get("title", ""), d.get("meta", ""), " ".join(d.get("heads", [])), d.get("text", "")[:3000]])
-    hit = next((h for h in INTRADAY_HINTS if h in src), "")
-    if not hit:
-        for m in INTRADAY_RE.finditer(src):
-            if m.group(0).replace(" ", "").startswith("오후3시30"):
-                continue  # 오후 3시 30분은 장 마감 시각이므로 확정 집계 표기
-            hit = m.group(0)
-            break
-    final = any(h in src for h in FINAL_HINTS)
-    if hit:
-        return (f"⚠ 장중·잠정 수치 의심('{hit}' 문구) - 증시 지표는 마감 확정치로 인용 금지('장중 기준'이라고 표시), "
-                "환율·금 등 실시간 시세는 시각을 적고 가장 최근 값이면 사용 가능")
-    if final:
-        return "마감 후 자료로 보임"
-    return "시점 불명 - 시세·수치를 인용할 때만 본문에서 기준 시각을 확인(일반 정보는 무시)"
 
 
 REGION_SHORT = ("서울", "부산", "대구", "인천", "광주", "대전", "울산", "세종", "경기", "강원",
@@ -869,44 +860,50 @@ def region_of(text: str):
     return None
 
 
-def location_check(d: dict, query: str):
-    """본문 앞부분에 '선택된 지역' 줄(예: 서울특별시 동작구 신대방제2동)이 있으면 돌려주고,
-    질문의 지역과 다르면 경고 문구를 함께 돌려준다. (선택 지역 or None, 경고 or None)"""
-    loc = None
-    for line in d.get("text", "").splitlines()[:60]:
+def region_evidence(data: dict, query: str):
+    """본문 앞부분에 '선택된 지역' 줄(예: 서울특별시 동작구 신대방제2동)이 있으면 그 줄과 위치를 기록한다.
+    검색어의 지역과 다르면 differs=True(W-REGION 경고 재료). 줄이 없으면 None."""
+    for i, line in enumerate(data.get("text", "").splitlines()[:60], 1):
         s = line.strip()
         if len(s) <= 40 and LOCATION_LINE_RE.match(s):
-            loc = s
-            break
-    if not loc:
-        return None, None
-    want = region_of(query)
-    have = region_of(loc)
-    if want and have and want != have:
-        return loc, (f"⚠ 대상 불일치: 본문 선택 지역은 '{loc}'인데 질문 지역은 '{want}' - "
-                     "이 사이트의 지역별 값(예보·가격 등)은 사용 금지")
-    return loc, None
+            want, have = region_of(query), region_of(s)
+            return {"selected_region": s, "query_region": want, "line": i, "text": s,
+                    "differs": bool(want and have and want != have)}
+    return None
 
 
-def run(query: str, scrolls: int, limit: int, visit: int, page_scrolls: int, login_wait: int = 300) -> Path:
-    year = datetime.now().year
-    _q = normalize_relative(query, date.today())
-    if _q != query:
-        print(f"   ('이번 주'를 날짜로 바꿨습니다: {_q})")
-        query = _q
-    if not YEAR_RE.search(query):
-        query = f"{year}년 {query}"
-        print(f"   (검색어에 연도가 없어 '{year}년'을 붙였습니다)")
-    with sync_playwright() as p:
-        browser, ctx, page = open_session(p)
-        human = Human(page)
+def prepare_query(query: str, today: date) -> dict:
+    """'이번 주'를 시스템 날짜로 바꾸고 연도가 없으면 붙인다. 변환은 모두 기록하고, 검색어의 다른 부분은 건드리지 않는다."""
+    conversions, executed = [], query
+    m = WEEK_RE.search(query)
+    if m:
+        a, b = week_range(today)
+        to = _range_text(a, b)
+        executed = WEEK_RE.sub(to, query, count=1)
+        conversions.append({"type": "relative_date", "from": m.group(0), "to": to, "basis": "system_date",
+                            "system_date": today.isoformat(), "weekday": WEEKDAYS[today.weekday()]})
+    if not YEAR_RE.search(executed):
+        executed = f"{today.year}년 {executed}"
+        conversions.append({"type": "year_prefix", "to": f"{today.year}년", "basis": "system_year"})
+    return {"user": query, "executed": executed, "conversions": conversions, "terms": ev.query_terms(executed)}
 
+
+def query_context(qi: dict, today: date) -> dict:
+    ym = re.search(r"(?<!\d)(20[0-3]\d)\s*년", qi["user"])
+    return {"terms": qi["terms"], "executed": qi["executed"], "query_year": int(ym.group(1)) if ym else None,
+            "system_year": today.year, "target": parse_target(qi["executed"], today.year)}
+
+
+def search_google(page, human, query: str, scrolls: int, limit: int) -> dict:
+    """Google 검색 후 결과를 Google 순서 그대로 읽는다. 반환 status: ok | zero | captcha | fail."""
+    try:
         print("1) Google 접속")
         page.goto("https://www.google.com/?hl=ko", wait_until="load")
+        if page_blocked(page):
+            return {"status": "captcha"}
         focus_window(page)
         inject_cursor(page)
         time.sleep(1.0)
-
         print("2) 검색창 클릭 후 타이핑")
         box = page.locator("textarea[name='q'], input[name='q']").first
         human.click_locator(box)
@@ -918,101 +915,133 @@ def run(query: str, scrolls: int, limit: int, visit: int, page_scrolls: int, log
             page.wait_for_selector("a:has(h3), #search a:has(h3), #rso a[href]", state="attached", timeout=40000)
         except PlaywrightTimeout:
             if page_blocked(page):
-                sys.exit("Google이 확인(캡차/비정상 트래픽)을 요구합니다. 창에서 직접 처리한 뒤 다시 실행하세요.")
-            sys.exit(f"검색 결과를 찾지 못했습니다(선택자 불일치 또는 로딩 실패). 현재 URL: {page.url} / 제목: {page.title()}")
+                return {"status": "captcha"}
+            phrase = ev.zero_results_phrase(_body_text(page))
+            if phrase:
+                return {"status": "zero", "results": [], "zero_phrase": phrase}
+            return {"status": "fail", "detail": f"검색 결과 영역을 찾지 못했습니다. 현재 URL: {page.url}"}
         inject_cursor(page)
         time.sleep(1.0)
-
         print(f"3) 결과 페이지 스크롤 ({scrolls}회)")
         human.move_to(640, 450)
         for i in range(scrolls):
             human.scroll(420)
             print(f"   스크롤 {i + 1}/{scrolls}")
             time.sleep(random.uniform(0.8, 1.6))
-
         print("4) 결과 수집")
         rows = page.eval_on_selector_all(
             "a:has(h3)",
             "els => els.map(a => ({title: a.querySelector('h3').innerText, url: a.href, "
             "display: ((a.querySelector('cite') || {}).innerText || '').split('\\n')[0]}))",
         )
-        seen, results = set(), []
-        for r in rows:
-            if r["url"] not in seen and r["title"].strip():
-                seen.add(r["url"])
-                results.append(r)
-        results = results[:limit]
-        if not results:
-            sys.exit("결과 0건: 저장하지 않고 종료합니다.")
-
-        human.move_to(640, 200)
-        page.mouse.wheel(0, -5000)
-
-        visited = []
-        if visit > 0:
-            visited = visit_sites(page, human, results, visit, page_scrolls, query, login_wait)
-
-    stamp = datetime.now().strftime("%Y%m%d")
-    safe = "".join(c if c.isalnum() else "_" for c in query)[:40]
-    out = OUT_DIR / f"{stamp}_화면검색_{safe}.md"
-    lines = [f"# 화면 검색 결과: {query}", "", f"- 수집 시각: {datetime.now():%Y-%m-%d %H:%M}", ""]
-    lines += ["## 검색 결과 목록", ""]
-    for i, r in enumerate(results, 1):
-        if r.get('final_url'):
-            lines.append(f"{i}. [{r['title']}]({r['final_url']})")
-        else:  # 미방문: Google 중계 주소는 쓸모없으므로 표시용 주소(cite)만 적는다
-            lines.append(f"{i}. {r['title']} - {r.get('display') or '주소 미확인'} (미방문)")
-    if visited:
-        target = parse_target(query, year)
-        checks = [date_check(d, year, target) for d in visited]
-        timings = [timing_check(d) for d in visited]
-        intraday = sum(t.startswith("⚠") for t in timings)
-        stale = sum(c.startswith("⚠") for c in checks)
-        caution = sum(c.startswith("주의") for c in checks)
-        lines += ["", "## 날짜 검증 요약", ""]
-        lines.append(f"- 요청: {(str(target[0]) + ' ~ ' + str(target[1])) if isinstance(target, tuple) else (target or str(year) + '년')} / 수집 {len(visited)}곳 중 일치·허용 {len(visited) - stale}곳, 주의(며칠 전 자료) {caution}곳"
-                     + (f", 오래된 자료 의심 {stale}곳 ⚠ 요약에서 제외할 것" if stale else ""))
-        if intraday:
-            lines.append(f"- 시점: 장중·잠정 수치 의심 {intraday}곳 ⚠ 증시 지표(종가·수급)는 '마감 후 자료로 보임'인 사이트의 값을 기준으로 삼을 것. 환율·금 등 실시간 시세는 가장 최근 시각의 값을 기준값으로 쓰되 시각을 함께 적을 것. 다른 사이트와 크게 다른 값은 이전 날짜 값일 수 있으니 따로 표시할 것")
-        mism = [i for i, d in enumerate(visited, 1) if d.get("location_warn")]
-        if mism:
-            lines.append(f"- 대상: ⚠ 지역 불일치 {len(mism)}곳(사이트 번호 {', '.join(map(str, mism))}) - 해당 사이트의 지역별 값은 질문 지역의 값이 아니므로 사용 금지")
-        lines += ["", "## 사이트별 수집 내용", ""]
-        for i, d in enumerate(visited, 1):
-            lines += [f"### {i}. {d['search_title']}", "", f"- 주소: {d['final_url']}", f"- 페이지 제목: {d['title']}", f"- 날짜 검증: {checks[i - 1]}", f"- 수치 시점: {timings[i - 1]}"]
-            if d.get("location"):
-                lines.append(f"- 대상 확인: 본문 선택 지역 '{d['location']}'" + (f" / {d['location_warn']}" if d.get("location_warn") else " (질문 지역과 충돌 없음)"))
-            if d["meta"]:
-                lines.append(f"- 설명: {d['meta']}")
-            if d["heads"]:
-                lines += ["- 주요 제목: " + " / ".join(d["heads"][:6])]
-            lines += ["", f"- 본문 컨테이너: `{d.get('container', '')}`", "", "```text", d["text"][:2500].replace("```", "'''"), "```"]
-            for t_i, rows in enumerate(d.get("tables", []), 1):
-                lines += ["", f"**표 {t_i}**", "", "```text"] + [r[:200] for r in rows] + ["```"]
-            lines.append("")
-    if LAST_SKIPPED:
-        lines += ["## 수집 실패·건너뛴 사이트", ""]
-        for t, u, why in LAST_SKIPPED:
-            lines.append(f"- {t} ({u}) - {why}")
-        lines.append("")
-    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return out
+    except PlaywrightError as e:
+        if page_blocked(page):
+            return {"status": "captcha"}
+        return {"status": "fail", "detail": (str(e).splitlines() or [type(e).__name__])[0][:120]}
+    seen, results = set(), []
+    for r in rows:  # Google 순서 그대로, 같은 주소만 한 번으로
+        if r["url"] not in seen and r["title"].strip():
+            seen.add(r["url"])
+            results.append({"rank": len(results) + 1, "title": r["title"], "display": r["display"], "url": r["url"]})
+    results = results[:limit]
+    if not results:
+        phrase = ev.zero_results_phrase(_body_text(page))
+        if phrase:
+            return {"status": "zero", "results": [], "zero_phrase": phrase}
+        return {"status": "fail", "detail": "검색 결과 영역은 있으나 결과를 읽지 못했습니다."}
+    human.move_to(640, 200)
+    page.mouse.wheel(0, -5000)
+    return {"status": "ok", "results": results}
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description="눈에 보이는 브라우저 검색 수집기")
+def _body_text(page) -> str:
+    try:
+        return page.inner_text("body", timeout=3000)
+    except Exception:
+        return ""
+
+
+def finish_evidence(mode: str, qi: dict, name, started: str, settings: dict, search: dict, results: list,
+                    sources: list, no_json: bool, stem: str, out_dir=None) -> dict:
+    """증거 구조를 만들어 md(+json)를 저장하고 최종 보고 블록을 돌려준다(브라우저 없이 시험할 수 있다)."""
+    json_name = None if no_json else f"{stem}.json"
+    e = ev.build_evidence(mode, qi, name, started, now_iso(), settings, search, results, sources, VERSION,
+                          f"{stem}.md", json_name)
+    out = ev.write_files(e, out_dir or OUT_DIR, stem, no_json)
+    return {"code": 0, "block": out["block"], "md": out["md"], "json": out["json"]}
+
+
+def run(query: str, scrolls: int, limit: int, visit: int, page_scrolls: int, login_wait: int = 300,
+        max_chars: int = ev.DEFAULT_MAX_CHARS, no_json: bool = False) -> dict:
+    """검색 → 방문 → 증거 저장. 반환: {"code": 0|1|2, "block": 출력할 블록, ...} (0 증거 저장 · 1 접근 실패 · 2 캡차)."""
+    today = date.today()
+    qi = prepare_query(query, today)
+    for c in qi["conversions"]:
+        print(f"   (검색어 변환: {c.get('from', '연도 없음')} → {c['to']})")
+    started = now_iso()
+    with sync_playwright() as p:
+        browser, ctx, page = open_session(p)
+        human = Human(page)
+        found = search_google(page, human, qi["executed"], scrolls, limit)
+        if found["status"] == "captcha":
+            return {"code": 2, "block": ev.render_abort_block()}
+        if found["status"] == "fail":
+            return {"code": 1, "block": f"검색 페이지 접근 실패: {found['detail']}"}
+        results = found["results"]
+        sources = []
+        if results and visit > 0:
+            sources = collect_sources(page, human, results, visit, page_scrolls, query_context(qi, today),
+                                      login_wait, max_chars)
+    settings = {"visit": visit, "limit": limit, "page_scrolls": page_scrolls, "max_chars": max_chars}
+    search = {"engine": "google", "result_count": len(results), "zero_results_evidence": found.get("zero_phrase")}
+    stem = f"{today:%Y%m%d}_화면검색_{ev.safe_stem(qi['executed'])}"
+    return finish_evidence("search", qi, None, started, settings, search, results, sources, no_json, stem)
+
+
+def run_urls(urls: list, name: str, page_scrolls: int, login_wait: int = 300,
+             max_chars: int = ev.DEFAULT_MAX_CHARS, no_json: bool = False) -> dict:
+    """Google 검색 없이 URL을 입력 순서대로 방문해 같은 스키마(mode=urls)로 저장한다. 성공 0건이어도 저장한다."""
+    today = date.today()
+    started = now_iso()
+    targets = [{"rank": None, "input_index": i, "title": u, "url": u} for i, u in enumerate(urls, 1)]
+    qi = {"user": name, "executed": name, "conversions": [], "terms": []}
+    qc = {"terms": [], "executed": "", "query_year": None, "system_year": today.year, "target": None}
+    with sync_playwright() as p:
+        browser, ctx, page = open_session(p)
+        human = Human(page)
+        sources = collect_sources(page, human, targets, len(targets), page_scrolls, qc, login_wait, max_chars)
+    settings = {"visit": 0, "limit": len(urls), "page_scrolls": page_scrolls, "max_chars": max_chars}
+    results = [{"rank": None, "title": u, "url": u} for u in urls]
+    return finish_evidence("urls", qi, name, started, settings, {}, results, sources, no_json,
+                           f"{today:%Y%m%d}_{ev.safe_stem(name)}")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description="눈에 보이는 브라우저 검색 수집기(증거 수집)")
     ap.add_argument("query", nargs="?", default="", help="검색어")
-    ap.add_argument("--scrolls", type=int, default=4, help="결과 페이지 스크롤 횟수")
-    ap.add_argument("--limit", type=int, default=10, help="저장할 결과 개수")
-    ap.add_argument("--visit", type=int, default=3, help="직접 방문해 본문을 수집할 사이트 수 (0이면 목록만)")
-    ap.add_argument("--page-scrolls", type=int, default=4, help="각 사이트에서 스크롤할 횟수")
-    ap.add_argument("--output", default="", help="결과 .md 저장 폴더 (기본: 현재 작업 폴더)")
-    ap.add_argument("--login-wait", type=int, default=300,
+    ap.add_argument("--scrolls", type=ev.nonneg_int, default=4, help="결과 페이지 스크롤 횟수")
+    ap.add_argument("--limit", type=ev.pos_int, default=10, help="저장할 결과 개수")
+    ap.add_argument("--visit", type=ev.nonneg_int, default=3, help="수집 성공(부분 포함) 기준으로 방문할 사이트 수, Google 순서대로 (0이면 목록만)")
+    ap.add_argument("--page-scrolls", type=ev.nonneg_int, default=4, help="각 사이트에서 스크롤할 횟수")
+    ap.add_argument("--max-chars", type=ev.nonneg_int, default=ev.DEFAULT_MAX_CHARS, help="출처별 본문 저장 최대 글자 수 (0이면 전체)")
+    ap.add_argument("--no-json", action="store_true", help="증거 JSON을 만들지 않고 md만 저장")
+    ap.add_argument("--output", default="", help="결과 저장 폴더 (기본: 현재 작업 폴더)")
+    ap.add_argument("--login-wait", type=ev.nonneg_int, default=300,
                     help="로그인이 필요한 사이트에서 사용자를 기다리는 최대 초 (0이면 기다리지 않고 건너뜀)")
     ap.add_argument("--port", type=int, default=0,
                     help="디버그 포트 고정(기본: 자동). 환경변수 VISIBLE_BROWSE_CDP_PORT도 가능")
     ap.add_argument("--doctor", action="store_true", help="환경 점검(Chrome 경로, 포트, 연결 상대 확인) 후 종료")
-    args = ap.parse_args()
+    return ap
+
+
+def emit(result: dict) -> int:
+    print("\n" + result["block"])
+    return result["code"]
+
+
+def main(argv=None) -> None:
+    ap = build_parser()
+    args = ap.parse_args(argv)
     if args.port:
         set_requested_port(args.port)
     if args.doctor:
@@ -1024,13 +1053,18 @@ def main() -> None:
     if args.output:
         OUT_DIR = Path(args.output).resolve()
         OUT_DIR.mkdir(parents=True, exist_ok=True)
+    call = (args.query, args.scrolls, args.limit, args.visit, args.page_scrolls, args.login_wait, args.max_chars, args.no_json)
     try:
-        out = run(args.query, args.scrolls, args.limit, args.visit, args.page_scrolls, args.login_wait)
+        result = run(*call)
     except PlaywrightError as e:  # 실행 중 Chrome이 먹통/종료된 경우: 정리 후 한 번만 재시도
         print(f"실행 오류({type(e).__name__}) -> Chrome을 다시 시작해 한 번 더 시도합니다")
-        hard_restart_chrome()
-        out = run(args.query, args.scrolls, args.limit, args.visit, args.page_scrolls, args.login_wait)
-    print(f"\n완료: {out}")
+        try:
+            hard_restart_chrome()
+            result = run(*call)
+        except PlaywrightError as e2:
+            print(f"Chrome 실행·연결 실패({type(e2).__name__}): 증거 파일을 만들지 않았습니다.")
+            sys.exit(1)
+    sys.exit(emit(result))
 
 
 if __name__ == "__main__":
